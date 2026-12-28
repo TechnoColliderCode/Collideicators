@@ -68,7 +68,6 @@ export function ChatSidebar({
 }: ChatSidebarProps) {
   return (
     <aside className="chat-sidebar" aria-label={mode === "server" ? "Server channels" : "Direct messages"}>
-      <UserBar user={currentUser} onStatusChange={onStatusChange} onLogout={onLogout} />
       <div className="sidebar-header">
         {mode === "server" ? (
           <div className="sidebar-title-row">
@@ -176,6 +175,8 @@ export function ChatSidebar({
           </div>
         </div>
       )}
+
+      <UserBar user={currentUser} onStatusChange={onStatusChange} onLogout={onLogout} />
     </aside>
   );
 }

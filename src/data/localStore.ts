@@ -45,16 +45,172 @@ const extractInviteCode = (input: string) => {
   return (tail.split("/").pop() ?? "").trim();
 };
 
-const hashPassword = (password: string) => {
-  const input = `gsc:${password}`;
-  let first = 0x811c9dc5;
-  let second = 0x1000193;
-  for (let index = 0; index < input.length; index += 1) {
-    const code = input.charCodeAt(index);
-    first = Math.imul(first ^ code, 16777619) >>> 0;
-    second = Math.imul(second + code + index, 2654435761) >>> 0;
+const PASSWORD_HASH_PREFIX = "pbkdf2_sha256";
+const PASSWORD_ITERATIONS = 210_000;
+const MIN_PASSWORD_LENGTH = 8;
+const MAX_PASSWORD_LENGTH = 128;
+const MIN_USERNAME_LENGTH = 2;
+const MAX_USERNAME_LENGTH = 32;
+const MAX_MESSAGE_LENGTH = 4000;
+const MAX_FAILED_ATTEMPTS = 5;
+const LOCKOUT_MS = 60_000;
+const THROTTLE_KEY = "gsc_auth_throttle";
+
+const COMMON_PASSWORDS = new Set([
+  "password",
+  "password1",
+  "password123",
+  "12345678",
+  "123456789",
+  "1234567890",
+  "qwertyui",
+  "qwerty123",
+  "abc12345",
+  "letmein1",
+  "iloveyou",
+  "welcome1",
+  "admin123",
+  "football",
+  "monkey12",
+  "dragon12",
+  "sunshine",
+  "princess",
+  "trustno1",
+  "changeme",
+]);
+
+const bytesToBase64 = (bytes: Uint8Array) => {
+  let binary = "";
+  bytes.forEach((byte) => {
+    binary += String.fromCharCode(byte);
+  });
+  return btoa(binary);
+};
+
+const base64ToBytes = (value: string) => {
+  const binary = atob(value);
+  const bytes = new Uint8Array(binary.length);
+  for (let index = 0; index < binary.length; index += 1) {
+    bytes[index] = binary.charCodeAt(index);
   }
-  return `${first.toString(16).padStart(8, "0")}${second.toString(16).padStart(8, "0")}`;
+  return bytes;
+};
+
+const deriveHash = async (password: string, salt: Uint8Array, iterations: number) => {
+  const keyMaterial = await crypto.subtle.importKey(
+    "raw",
+    new TextEncoder().encode(password),
+    "PBKDF2",
+    false,
+    ["deriveBits"],
+  );
+  const bits = await crypto.subtle.deriveBits(
+    { name: "PBKDF2", salt: salt as unknown as BufferSource, iterations, hash: "SHA-256" },
+    keyMaterial,
+    256,
+  );
+  return new Uint8Array(bits);
+};
+
+const hashPassword = async (password: string) => {
+  const salt = crypto.getRandomValues(new Uint8Array(16));
+  const hash = await deriveHash(password, salt, PASSWORD_ITERATIONS);
+  return `${PASSWORD_HASH_PREFIX}$${PASSWORD_ITERATIONS}$${bytesToBase64(salt)}$${bytesToBase64(hash)}`;
+};
+
+const verifyPassword = async (password: string, stored: string) => {
+  const parts = stored.split("$");
+  if (parts.length !== 4 || parts[0] !== PASSWORD_HASH_PREFIX) {
+    return false;
+  }
+  const iterations = Number(parts[1]);
+  if (!Number.isInteger(iterations) || iterations < 100_000) {
+    return false;
+  }
+  let salt: Uint8Array;
+  let expected: Uint8Array;
+  try {
+    salt = base64ToBytes(parts[2]);
+    expected = base64ToBytes(parts[3]);
+  } catch {
+    return false;
+  }
+  const actual = await deriveHash(password, salt, iterations);
+  if (actual.length !== expected.length) {
+    return false;
+  }
+  let difference = 0;
+  for (let index = 0; index < actual.length; index += 1) {
+    difference |= actual[index] ^ expected[index];
+  }
+  return difference === 0;
+};
+
+interface ThrottleEntry {
+  failures: number;
+  lockedUntil: number;
+}
+
+const readThrottle = (): Record<string, ThrottleEntry> => {
+  try {
+    const raw = window.localStorage.getItem(THROTTLE_KEY);
+    return raw ? (JSON.parse(raw) as Record<string, ThrottleEntry>) : {};
+  } catch {
+    return {};
+  }
+};
+
+const writeThrottle = (value: Record<string, ThrottleEntry>) => {
+  window.localStorage.setItem(THROTTLE_KEY, JSON.stringify(value));
+};
+
+const throttleKey = (identifier: string) => identifier.trim().toLowerCase();
+
+const lockoutMessage = (remainingMs: number) => {
+  const seconds = Math.ceil(remainingMs / 1000);
+  return `Too many failed attempts. Try again in ${seconds} second${seconds === 1 ? "" : "s"}.`;
+};
+
+const checkLockout = (key: string) => {
+  const entry = readThrottle()[key];
+  if (!entry) {
+    return null;
+  }
+  const remaining = entry.lockedUntil - Date.now();
+  return entry.failures >= MAX_FAILED_ATTEMPTS && remaining > 0 ? lockoutMessage(remaining) : null;
+};
+
+const recordFailure = (key: string) => {
+  const throttle = readThrottle();
+  const entry = throttle[key] ?? { failures: 0, lockedUntil: 0 };
+  const expired = entry.lockedUntil > 0 && entry.lockedUntil <= Date.now();
+  const failures = expired ? 1 : entry.failures + 1;
+  throttle[key] = {
+    failures,
+    lockedUntil: failures >= MAX_FAILED_ATTEMPTS ? Date.now() + LOCKOUT_MS : 0,
+  };
+  writeThrottle(throttle);
+};
+
+const clearFailures = (key: string) => {
+  const throttle = readThrottle();
+  if (throttle[key]) {
+    delete throttle[key];
+    writeThrottle(throttle);
+  }
+};
+
+const passwordProblem = (password: string): string | null => {
+  if (password.length < MIN_PASSWORD_LENGTH) {
+    return `Password must be at least ${MIN_PASSWORD_LENGTH} characters.`;
+  }
+  if (password.length > MAX_PASSWORD_LENGTH) {
+    return `Password must be ${MAX_PASSWORD_LENGTH} characters or fewer.`;
+  }
+  if (COMMON_PASSWORDS.has(password.toLowerCase())) {
+    return "That password is too common. Pick a stronger one.";
+  }
+  return null;
 };
 
 const emptyVoice = (): VoiceSession => ({
@@ -78,17 +234,32 @@ const seedState = (): AppState => ({
   typing: {},
 });
 
+const asArray = <T,>(value: unknown): T[] => (Array.isArray(value) ? (value as T[]) : []);
+
+/** Old local builds used a different shape (named fields like displayName, dms, readState). */
+const isCurrentFormat = (parsed: Partial<AppState>): boolean =>
+  Array.isArray(parsed.users) &&
+  parsed.users.every(
+    (user) =>
+      user &&
+      typeof user.fullName === "string" &&
+      typeof user.email === "string" &&
+      typeof user.passwordHash === "string" &&
+      user.passwordHash.startsWith(`${PASSWORD_HASH_PREFIX}$`),
+  ) &&
+  (parsed.friends === undefined || Array.isArray(parsed.friends));
+
 const normalizeState = (parsed: Partial<AppState>): AppState => ({
   currentUserId: parsed.currentUserId ?? null,
-  users: parsed.users ?? [],
-  servers: (parsed.servers ?? []).map((server) =>
+  users: asArray<User>(parsed.users),
+  servers: asArray<Server>(parsed.servers).map((server) =>
     server.inviteCode
       ? server
       : { ...server, inviteCode: createInviteCode() },
   ),
-  channels: parsed.channels ?? [],
-  conversations: parsed.conversations ?? [],
-  messages: (parsed.messages ?? []).map((message) => ({
+  channels: asArray<Channel>(parsed.channels),
+  conversations: asArray<Conversation>(parsed.conversations),
+  messages: asArray<Message>(parsed.messages).map((message) => ({
     ...message,
     reactions: message.reactions ?? [],
     pinned: message.pinned ?? false,
@@ -97,10 +268,10 @@ const normalizeState = (parsed: Partial<AppState>): AppState => ({
     editedAt: message.editedAt ?? null,
     unsent: message.unsent ?? false,
   })),
-  friends: parsed.friends ?? [],
+  friends: asArray<Friend>(parsed.friends),
   lastRead: parsed.lastRead ?? {},
   voice: parsed.voice ?? emptyVoice(),
-  meetings: parsed.meetings ?? [],
+  meetings: asArray<Meeting>(parsed.meetings),
   typing: {},
 });
 
@@ -121,6 +292,11 @@ const readState = (): AppState => {
 
   try {
     const parsed = JSON.parse(stored) as Partial<AppState>;
+    if (!isCurrentFormat(parsed)) {
+      const seeded = seedState();
+      writeState(seeded, false);
+      return seeded;
+    }
     const normalized = normalizeState(parsed);
     if (parsed.servers?.some((server) => !server.inviteCode)) {
       writeState(normalized, false);
@@ -173,6 +349,7 @@ export const localStore = {
   },
 
   resetLocalData() {
+    window.localStorage.removeItem(THROTTLE_KEY);
     const previous = readState();
     const account = previous.users.find((user) => user.id === previous.currentUserId) ?? null;
     const cleared = seedState();
@@ -183,10 +360,16 @@ export const localStore = {
     writeState(cleared);
   },
 
-  login(identifier: string, password: string): AuthResult {
+  async login(identifier: string, password: string): Promise<AuthResult> {
     const query = identifier.trim().toLowerCase();
     if (!query || !password) {
       return { ok: false, error: "Enter your email and password." };
+    }
+
+    const key = throttleKey(query);
+    const locked = checkLockout(key);
+    if (locked) {
+      return { ok: false, error: locked };
     }
 
     const state = readState();
@@ -195,39 +378,60 @@ export const localStore = {
         candidate.email.toLowerCase() === query || candidate.fullName.toLowerCase() === query,
     );
 
-    if (!user || !user.passwordHash || user.passwordHash !== hashPassword(password)) {
+    if (!user || !user.passwordHash) {
+      // Do the same work as a real check so a missing account is not faster to test.
+      await deriveHash(password, new Uint8Array(16), PASSWORD_ITERATIONS);
+      recordFailure(key);
       return { ok: false, error: "Incorrect email or password." };
     }
 
+    const valid = await verifyPassword(password, user.passwordHash);
+    if (!valid) {
+      recordFailure(key);
+      return { ok: false, error: "Incorrect email or password." };
+    }
+
+    clearFailures(key);
     writeState({ ...state, currentUserId: user.id });
     return { ok: true, userId: user.id };
   },
 
-  register(username: string, email: string, password: string): AuthResult {
+  async register(username: string, email: string, password: string): Promise<AuthResult> {
     const name = username.trim();
     const mail = email.trim().toLowerCase();
 
-    if (name.length < 2) {
-      return { ok: false, error: "Username must be at least 2 characters." };
+    if (name.length < MIN_USERNAME_LENGTH || name.length > MAX_USERNAME_LENGTH) {
+      return {
+        ok: false,
+        error: `Username must be ${MIN_USERNAME_LENGTH} to ${MAX_USERNAME_LENGTH} characters.`,
+      };
     }
-    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(mail)) {
+    if (!/^[A-Za-z0-9 _-]+$/.test(name)) {
+      return { ok: false, error: "Username can only use letters, numbers, spaces, _ and -." };
+    }
+    if (mail.length > 254 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(mail)) {
       return { ok: false, error: "Enter a valid email address." };
     }
-    if (password.length < 6) {
-      return { ok: false, error: "Password must be at least 6 characters." };
+    const problem = passwordProblem(password);
+    if (problem) {
+      return { ok: false, error: problem };
     }
 
     const state = readState();
     if (state.users.some((candidate) => candidate.email.toLowerCase() === mail)) {
       return { ok: false, error: "That email is already registered." };
     }
+    if (state.users.some((candidate) => candidate.fullName.toLowerCase() === name.toLowerCase())) {
+      return { ok: false, error: "That username is already taken." };
+    }
 
+    const passwordHash = await hashPassword(password);
     const user: User = {
       id: createId("user"),
       fullName: name,
       email: mail,
       status: "online",
-      passwordHash: hashPassword(password),
+      passwordHash,
     };
 
     writeState({
@@ -298,6 +502,9 @@ export const localStore = {
     const trimmed = content.trim();
     if (!trimmed) {
       throw new Error("Message content is required.");
+    }
+    if (trimmed.length > MAX_MESSAGE_LENGTH) {
+      throw new Error(`Message is too long. Use ${MAX_MESSAGE_LENGTH} characters or fewer.`);
     }
 
     const state = readState();
@@ -371,6 +578,9 @@ export const localStore = {
     const trimmed = content.trim();
     if (!trimmed) {
       throw new Error("Message content is required.");
+    }
+    if (trimmed.length > MAX_MESSAGE_LENGTH) {
+      throw new Error(`Message is too long. Use ${MAX_MESSAGE_LENGTH} characters or fewer.`);
     }
 
     const state = readState();

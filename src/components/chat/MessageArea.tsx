@@ -67,6 +67,7 @@ export function MessageArea({
   const [text, setText] = useState("");
   const [showEmoji, setShowEmoji] = useState(false);
   const [showPins, setShowPins] = useState(false);
+  const [attachError, setAttachError] = useState("");
   const [mention, setMention] = useState<MentionCandidate | null>(null);
   const [mentionIndex, setMentionIndex] = useState(0);
   const [now, setNow] = useState(() => Date.now());
@@ -132,8 +133,19 @@ export function MessageArea({
     if (!file) {
       return;
     }
+    setAttachError("");
+    if (!file.type.startsWith("image/")) {
+      setAttachError("Only image files can be attached.");
+      event.target.value = "";
+      return;
+    }
+    if (file.size > 8 * 1024 * 1024) {
+      setAttachError("That image is too large. Use an image under 8 MB.");
+      event.target.value = "";
+      return;
+    }
     const fileUrl = URL.createObjectURL(file);
-    onSendMessage(file.name, fileUrl, replyTo);
+    onSendMessage(file.name.slice(0, 200), fileUrl, replyTo);
     event.target.value = "";
   };
 
@@ -385,12 +397,18 @@ export function MessageArea({
               id="message-composer"
               ref={inputRef}
               value={text}
-              onChange={(event) => updateText(event.target.value, event.target.selectionStart ?? event.target.value.length)}
+              onChange={(event) => updateText(event.target.value.slice(0, 4000), event.target.selectionStart ?? event.target.value.length)}
               onKeyDown={handleComposerKeyDown}
               rows={1}
+              maxLength={4000}
               placeholder={`Message ${chatTitle}`}
               data-focus-target="composer"
             />
+            {attachError && (
+              <p className="auth-error" role="alert">
+                {attachError}
+              </p>
+            )}
           </div>
 
           <button type="submit" className="send-button" disabled={!text.trim()} aria-label="Send message">

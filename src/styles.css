@@ -147,6 +147,7 @@ a:focus-visible,
   align-items: center;
   gap: 0.45rem;
   padding: 0.55rem;
+  border-top: 1px solid rgb(255 255 255 / 0.08);
   background: #252538;
 }
 
@@ -1311,7 +1312,8 @@ a:focus-visible,
 
 .status-menu {
   position: absolute;
-  top: calc(100% + 0.25rem);
+  bottom: calc(100% + 0.25rem);
+  top: auto;
   right: 0.45rem;
   left: 0.45rem;
   z-index: 20;
@@ -2042,6 +2044,18 @@ a:focus-visible,
 
 .auth-submit:hover {
   background: #4752c4;
+}
+
+.auth-submit:disabled {
+  opacity: 0.65;
+  cursor: not-allowed;
+}
+
+.auth-hint {
+  display: block;
+  margin-top: 0.35rem;
+  color: rgb(255 255 255 / 0.5);
+  font-size: 0.72rem;
 }
 
 .auth-switch {

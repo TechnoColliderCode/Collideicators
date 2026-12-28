@@ -71,8 +71,9 @@ export const MessageBubble = forwardRef<HTMLDivElement, MessageBubbleProps>(func
   };
 
   const saveEdit = () => {
-    if (draft.trim() && draft.trim() !== message.content) {
-      onEdit(message.id, draft.trim());
+    const next = draft.trim().slice(0, 4000);
+    if (next && next !== message.content) {
+      onEdit(message.id, next);
     }
     setEditing(false);
   };

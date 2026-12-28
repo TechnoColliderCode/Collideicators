@@ -3,8 +3,8 @@ import type { FormEvent } from "react";
 import type { AuthResult } from "../../data/localStore";
 
 interface AuthScreenProps {
-  onLogin: (identifier: string, password: string) => AuthResult;
-  onRegister: (username: string, email: string, password: string) => AuthResult;
+  onLogin: (identifier: string, password: string) => Promise<AuthResult>;
+  onRegister: (username: string, email: string, password: string) => Promise<AuthResult>;
   onResetData: () => void;
 }
 
@@ -15,6 +15,7 @@ export function AuthScreen({ onLogin, onRegister, onResetData }: AuthScreenProps
   const [password, setPassword] = useState("");
   const [confirm, setConfirm] = useState("");
   const [error, setError] = useState("");
+  const [busy, setBusy] = useState(false);
 
   const switchMode = (next: "login" | "register") => {
     setMode(next);
@@ -23,13 +24,24 @@ export function AuthScreen({ onLogin, onRegister, onResetData }: AuthScreenProps
     setConfirm("");
   };
 
-  const submit = (event: FormEvent) => {
+  const submit = async (event: FormEvent) => {
     event.preventDefault();
+    if (busy) {
+      return;
+    }
 
     if (mode === "login") {
-      const result = onLogin(identifier, password);
-      if (!result.ok) {
-        setError(result.error ?? "Could not log in.");
+      setBusy(true);
+      setError("");
+      try {
+        const result = await onLogin(identifier, password);
+        if (!result.ok) {
+          setError(result.error ?? "Could not log in.");
+        }
+      } catch {
+        setError("Could not log in. Try again.");
+      } finally {
+        setBusy(false);
       }
       return;
     }
@@ -39,9 +51,17 @@ export function AuthScreen({ onLogin, onRegister, onResetData }: AuthScreenProps
       return;
     }
 
-    const result = onRegister(username, identifier, password);
-    if (!result.ok) {
-      setError(result.error ?? "Could not create the account.");
+    setBusy(true);
+    setError("");
+    try {
+      const result = await onRegister(username, identifier, password);
+      if (!result.ok) {
+        setError(result.error ?? "Could not create the account.");
+      }
+    } catch {
+      setError("Could not create the account. Try again.");
+    } finally {
+      setBusy(false);
     }
   };
 
@@ -89,8 +109,13 @@ export function AuthScreen({ onLogin, onRegister, onResetData }: AuthScreenProps
               value={password}
               onChange={(event) => setPassword(event.target.value)}
               autoComplete={mode === "login" ? "current-password" : "new-password"}
+              minLength={mode === "register" ? 8 : undefined}
+              maxLength={128}
               required
             />
+            {mode === "register" && (
+              <span className="auth-hint">At least 8 characters. Avoid common passwords.</span>
+            )}
           </label>
           {mode === "register" && (
             <label>
@@ -111,8 +136,8 @@ export function AuthScreen({ onLogin, onRegister, onResetData }: AuthScreenProps
             </p>
           )}
 
-          <button type="submit" className="auth-submit">
-            {mode === "login" ? "Log In" : "Continue"}
+          <button type="submit" className="auth-submit" disabled={busy}>
+            {busy ? (mode === "login" ? "Logging in..." : "Creating account...") : mode === "login" ? "Log In" : "Continue"}
           </button>
         </form>
 

@@ -479,11 +479,11 @@ function App() {
     return result;
   };
 
-  const handleLogin = (identifier: string, password: string) =>
-    applyAuthResult(localStore.login(identifier, password));
+  const handleLogin = async (identifier: string, password: string) =>
+    applyAuthResult(await localStore.login(identifier, password));
 
-  const handleRegister = (username: string, email: string, password: string) =>
-    applyAuthResult(localStore.register(username, email, password));
+  const handleRegister = async (username: string, email: string, password: string) =>
+    applyAuthResult(await localStore.register(username, email, password));
 
   const handleLogout = () => {
     localStore.logout();
