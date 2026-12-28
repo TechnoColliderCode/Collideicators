@@ -28,6 +28,19 @@ const securityHeaders = (): Plugin => ({
   },
 });
 
+const backendProxy = {
+  "/api": { target: "http://127.0.0.1:8787" },
+  "/ws": { target: "ws://127.0.0.1:8787", ws: true },
+};
+
 export default defineConfig({
   plugins: [react(), securityHeaders()],
+  server: {
+    host: "127.0.0.1",
+    proxy: backendProxy,
+  },
+  preview: {
+    host: "127.0.0.1",
+    proxy: backendProxy,
+  },
 });

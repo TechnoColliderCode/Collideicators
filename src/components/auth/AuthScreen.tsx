@@ -160,7 +160,7 @@ export function AuthScreen({ onLogin, onRegister, onResetData }: AuthScreenProps
         </p>
 
         <button type="button" className="auth-reset" onClick={onResetData}>
-          Reset local data
+          Clear saved login
         </button>
       </section>
     </main>

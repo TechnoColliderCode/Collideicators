@@ -1,0 +1,1167 @@
+import { randomBytes } from "node:crypto";
+import { existsSync } from "node:fs";
+import { resolve } from "node:path";
+import express from "express";
+import type { NextFunction, Request, Response } from "express";
+import {
+  currentUser,
+  createSession,
+  deleteSession,
+  dummyPasswordCheck,
+  extractBearer,
+  hashPassword,
+  requireAuth,
+  verifyPassword,
+} from "./auth.js";
+import type { UserRow } from "./auth.js";
+import { createId, now, query, queryOne, run } from "./db.js";
+import {
+  clearLoginFailures,
+  loginLockRemaining,
+  rateLimit,
+  recordLoginFailure,
+} from "./rateLimit.js";
+import { notifyAll, notifyUsers } from "./realtime.js";
+import {
+  ALLOWED_STATUSES,
+  buildState,
+  channelServerId,
+  conversationParticipantIds,
+  isConversationParticipant,
+  isServerMember,
+  listVoiceSessions,
+  loadMessage,
+  serverMemberIds,
+} from "./state.js";
+import type { MessageDTO } from "./state.js";
+import {
+  HttpError,
+  LIMITS,
+  badRequest,
+  forbidden,
+  isId,
+  isRecord,
+  notFound,
+  optionalString,
+  requireString,
+} from "./validation.js";
+
+type AsyncHandler = (req: Request, res: Response, next: NextFunction) => Promise<void>;
+
+const wrap =
+  (handler: AsyncHandler) =>
+  (req: Request, res: Response, next: NextFunction): void => {
+    handler(req, res, next).catch(next);
+  };
+
+const DISABLE_RATE_LIMITS = process.env.DISABLE_RATE_LIMITS === "1";
+
+const limit =
+  (name: string, max: number, windowMs: number, keyOf?: (req: Request, res: Response) => string) =>
+  (req: Request, res: Response, next: NextFunction): void => {
+    if (DISABLE_RATE_LIMITS) {
+      next();
+      return;
+    }
+    rateLimit(name, max, windowMs, keyOf)(req, res, next);
+  };
+
+const COMMON_PASSWORDS = new Set([
+  "password",
+  "password1",
+  "password123",
+  "12345678",
+  "123456789",
+  "1234567890",
+  "qwertyui",
+  "qwerty123",
+  "abc12345",
+  "letmein1",
+  "iloveyou",
+  "welcome1",
+  "admin123",
+  "football",
+  "monkey12",
+  "dragon12",
+  "sunshine",
+  "princess",
+  "trustno1",
+  "changeme",
+]);
+
+const createInviteCode = (): string =>
+  `${randomBytes(3).toString("base64url").slice(0, 4)}${Date.now().toString(36).slice(-4)}`;
+
+const extractInviteCode = (input: string): string => {
+  const cleaned = input.trim().split(/[?#]/)[0].replace(/\/+$/, "");
+  const marker = cleaned.toLowerCase().indexOf("/invite/");
+  const tail = marker >= 0 ? cleaned.slice(marker + "/invite/".length) : cleaned;
+  return (tail.split("/").pop() ?? "").trim();
+};
+
+const escapeRegExp = (value: string) => value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+
+const extractMentions = (content: string): string[] =>
+  query<{ id: string; full_name: string }>("SELECT id, full_name FROM users")
+    .filter((user) => {
+      const firstName = user.full_name.split(" ")[0];
+      return new RegExp(`@${escapeRegExp(firstName)}\\b`, "i").test(content);
+    })
+    .map((user) => user.id);
+
+const findUser = (userId: string): UserRow | null =>
+  queryOne<UserRow>("SELECT * FROM users WHERE id = ?", [userId]) ?? null;
+
+const sanitizeUser = (user: UserRow) => ({
+  id: user.id,
+  fullName: user.full_name,
+  email: user.email,
+  status: user.status,
+});
+
+const requirePassword = (password: unknown): string => {
+  if (typeof password !== "string") {
+    throw badRequest("Password is required.");
+  }
+  if (password.length < LIMITS.minPassword) {
+    throw badRequest(`Password must be at least ${LIMITS.minPassword} characters.`);
+  }
+  if (password.length > LIMITS.maxPassword) {
+    throw badRequest(`Password must be ${LIMITS.maxPassword} characters or fewer.`);
+  }
+  if (COMMON_PASSWORDS.has(password.toLowerCase())) {
+    throw badRequest("That password is too common. Pick a stronger one.");
+  }
+  return password;
+};
+
+interface TargetRef {
+  kind: "channel" | "conversation";
+  id: string;
+}
+
+const parseTarget = (raw: unknown): TargetRef => {
+  if (!isRecord(raw)) {
+    throw badRequest("A chat target is required.");
+  }
+  const kind = raw.kind;
+  const id = raw.id;
+  if ((kind !== "channel" && kind !== "conversation") || !isId(id)) {
+    throw badRequest("Invalid chat target.");
+  }
+  return { kind, id };
+};
+
+const targetAudience = (userId: string, target: TargetRef): string[] => {
+  if (target.kind === "channel") {
+    const serverId = channelServerId(target.id);
+    if (!serverId || !isServerMember(serverId, userId)) {
+      throw notFound("Could not find that chat.");
+    }
+    return serverMemberIds(serverId);
+  }
+  if (!isConversationParticipant(target.id, userId)) {
+    throw notFound("Could not find that chat.");
+  }
+  return conversationParticipantIds(target.id);
+};
+
+const messageAudience = (userId: string, message: MessageDTO): string[] =>
+  targetAudience(userId, {
+    kind: message.channelId ? "channel" : "conversation",
+    id: message.channelId ?? message.conversationId ?? "",
+  });
+
+const loadMessageForUser = (userId: string, messageId: unknown): { message: MessageDTO; audience: string[] } => {
+  if (!isId(messageId)) {
+    throw notFound("Could not find that message.");
+  }
+  const message = loadMessage(messageId);
+  if (!message) {
+    throw notFound("Could not find that message.");
+  }
+  return { message, audience: messageAudience(userId, message) };
+};
+
+const mapFriend = (friendId: string) => {
+  const row = queryOne<{
+    id: string;
+    requester_id: string;
+    requester_name: string;
+    target_id: string;
+    target_name: string;
+    status: string;
+  }>(
+    `SELECT f.id, f.requester_id, ru.full_name AS requester_name, f.target_id, tu.full_name AS target_name, f.status
+     FROM friends f JOIN users ru ON ru.id = f.requester_id JOIN users tu ON tu.id = f.target_id
+     WHERE f.id = ?`,
+    [friendId],
+  );
+  return row
+    ? {
+        id: row.id,
+        requesterId: row.requester_id,
+        requesterName: row.requester_name,
+        targetId: row.target_id,
+        targetName: row.target_name,
+        status: row.status,
+      }
+    : null;
+};
+
+const mapConversation = (conversationId: string) => {
+  const row = queryOne<{
+    id: string;
+    name: string;
+    type: string;
+    last_message: string;
+    last_message_time: string | null;
+  }>("SELECT id, name, type, last_message, last_message_time FROM conversations WHERE id = ?", [
+    conversationId,
+  ]);
+  if (!row) {
+    return null;
+  }
+  const participants = query<{ user_id: string; full_name: string }>(
+    `SELECT cp.user_id, u.full_name FROM conversation_participants cp
+     JOIN users u ON u.id = cp.user_id WHERE cp.conversation_id = ?`,
+    [conversationId],
+  );
+  return {
+    id: row.id,
+    name: row.name,
+    type: row.type,
+    participantIds: participants.map((item) => item.user_id),
+    participantNames: participants.map((item) => item.full_name),
+    lastMessage: row.last_message,
+    lastMessageTime: row.last_message_time,
+  };
+};
+
+const mapServer = (serverId: string) => {
+  const row = queryOne<{
+    id: string;
+    name: string;
+    color: string;
+    owner_id: string;
+    invite_code: string;
+  }>("SELECT id, name, color, owner_id, invite_code FROM servers WHERE id = ?", [serverId]);
+  if (!row) {
+    return null;
+  }
+  return {
+    id: row.id,
+    name: row.name,
+    color: row.color,
+    ownerId: row.owner_id,
+    memberIds: serverMemberIds(row.id),
+    inviteCode: row.invite_code,
+  };
+};
+
+const mapChannel = (channelId: string) => {
+  const row = queryOne<{
+    id: string;
+    server_id: string;
+    name: string;
+    type: string;
+    description: string | null;
+    max_participants: number;
+  }>("SELECT id, server_id, name, type, description, max_participants FROM channels WHERE id = ?", [
+    channelId,
+  ]);
+  if (!row) {
+    return null;
+  }
+  const count = queryOne<{ count: number }>(
+    "SELECT COUNT(*) AS count FROM voice_sessions WHERE channel_id = ?",
+    [row.id],
+  );
+  return {
+    id: row.id,
+    serverId: row.server_id,
+    name: row.name,
+    type: row.type,
+    ...(row.description ? { description: row.description } : {}),
+    participantCount: Number(count?.count ?? 0),
+    maxParticipants: row.max_participants,
+  };
+};
+
+const mapMeeting = (meetingId: string) => {
+  const row = queryOne<{ id: string; title: string; starts_at: string; host_id: string }>(
+    "SELECT id, title, starts_at, host_id FROM meetings WHERE id = ?",
+    [meetingId],
+  );
+  if (!row) {
+    return null;
+  }
+  return {
+    id: row.id,
+    title: row.title,
+    startsAt: row.starts_at,
+    hostId: row.host_id,
+    participantIds: query<{ user_id: string }>(
+      "SELECT user_id FROM meeting_participants WHERE meeting_id = ?",
+      [row.id],
+    ).map((item) => item.user_id),
+  };
+};
+
+const broadcastVoice = (): void => {
+  notifyAll({ type: "voice", sessions: listVoiceSessions() });
+};
+
+const refreshUsers = (userIds: Iterable<string>): void => {
+  notifyUsers(userIds, { type: "refresh" });
+};
+
+const allowedOrigins = (process.env.CLIENT_ORIGINS ?? "http://localhost:5173,http://127.0.0.1:5173")
+  .split(",")
+  .map((origin) => origin.trim())
+  .filter(Boolean);
+
+export const createApp = () => {
+  const app = express();
+  app.disable("x-powered-by");
+  app.set("trust proxy", "loopback");
+
+  app.use((req, res, next) => {
+    res.setHeader("X-Content-Type-Options", "nosniff");
+    res.setHeader("X-Frame-Options", "DENY");
+    res.setHeader("Referrer-Policy", "strict-origin-when-cross-origin");
+    if (req.path.startsWith("/api/")) {
+      res.setHeader("Cache-Control", "no-store");
+    }
+    next();
+  });
+
+  app.use((req, res, next) => {
+    const origin = req.header("origin");
+    if (origin && allowedOrigins.includes(origin)) {
+      res.setHeader("Access-Control-Allow-Origin", origin);
+      res.setHeader("Vary", "Origin");
+      res.setHeader("Access-Control-Allow-Headers", "Content-Type, Authorization");
+      res.setHeader("Access-Control-Allow-Methods", "GET, POST, PATCH, DELETE, OPTIONS");
+      res.setHeader("Access-Control-Max-Age", "600");
+    }
+    if (req.method === "OPTIONS") {
+      res.status(204).end();
+      return;
+    }
+    next();
+  });
+
+  app.use(express.json({ limit: "100kb" }));
+
+  // ---------------------------------------------------------------- auth
+
+  app.post(
+    "/api/auth/register",
+    limit("register", 20, 60 * 60 * 1000),
+    wrap(async (req, res) => {
+      const body = isRecord(req.body) ? req.body : {};
+      const username = requireString(body.username, LIMITS.minUsername, LIMITS.maxUsername, "Username");
+      if (!/^[A-Za-z0-9 _-]+$/.test(username)) {
+        throw badRequest("Username can only use letters, numbers, spaces, _ and -.");
+      }
+      const email = requireString(body.email, 3, LIMITS.maxEmail, "Email").toLowerCase();
+      if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+        throw badRequest("Enter a valid email address.");
+      }
+      const password = requirePassword(body.password);
+
+      if (
+        queryOne<{ ok: number }>("SELECT 1 AS ok FROM users WHERE email = ? COLLATE NOCASE", [email])
+      ) {
+        throw badRequest("That email is already registered.");
+      }
+      if (
+        queryOne<{ ok: number }>("SELECT 1 AS ok FROM users WHERE full_name = ? COLLATE NOCASE", [
+          username,
+        ])
+      ) {
+        throw badRequest("That username is already taken.");
+      }
+
+      const userId = createId("user");
+      const passwordHash = await hashPassword(password);
+      run(
+        "INSERT INTO users (id, full_name, email, status, password_hash, created_at) VALUES (?, ?, ?, 'online', ?, ?)",
+        [userId, username, email, passwordHash, now()],
+      );
+      const token = createSession(userId);
+      res.status(201).json({ ok: true, userId, token });
+    }),
+  );
+
+  app.post(
+    "/api/auth/login",
+    limit("login", 60, 15 * 60 * 1000),
+    wrap(async (req, res) => {
+      const body = isRecord(req.body) ? req.body : {};
+      const identifier = requireString(body.identifier, 1, LIMITS.maxEmail, "Email or username").toLowerCase();
+      if (typeof body.password !== "string" || body.password.length === 0) {
+        throw badRequest("Enter your email and password.");
+      }
+      const password = body.password;
+
+      const remaining = loginLockRemaining(identifier);
+      if (remaining > 0) {
+        const seconds = Math.ceil(remaining / 1000);
+        res.setHeader("Retry-After", String(seconds));
+        throw new HttpError(
+          429,
+          `Too many failed attempts. Try again in ${seconds} second${seconds === 1 ? "" : "s"}.`,
+        );
+      }
+
+      const user = queryOne<UserRow>(
+        "SELECT * FROM users WHERE email = ? COLLATE NOCASE OR full_name = ? COLLATE NOCASE",
+        [identifier, identifier],
+      );
+
+      if (!user) {
+        await dummyPasswordCheck(password);
+        recordLoginFailure(identifier);
+        throw new HttpError(401, "Incorrect email or password.");
+      }
+
+      const valid = await verifyPassword(password, user.password_hash);
+      if (!valid) {
+        recordLoginFailure(identifier);
+        throw new HttpError(401, "Incorrect email or password.");
+      }
+
+      clearLoginFailures(identifier);
+      const token = createSession(user.id);
+      res.json({ ok: true, userId: user.id, token });
+    }),
+  );
+
+  app.post("/api/auth/logout", (req, res) => {
+    const token = extractBearer(req);
+    if (token) {
+      deleteSession(token);
+    }
+    res.json({ ok: true });
+  });
+
+  app.get("/api/state", requireAuth, (_req, res) => {
+    const user = currentUser(res);
+    res.json(buildState(user.id));
+  });
+
+  // ---------------------------------------------------------------- users
+
+  app.patch(
+    "/api/users/me",
+    requireAuth,
+    limit("user-write", 120, 60 * 1000, (_req, res) => currentUser(res).id),
+    (req, res, next) => {
+      try {
+        const body = isRecord(req.body) ? req.body : {};
+        const status = body.status;
+        if (typeof status !== "string" || !(ALLOWED_STATUSES as readonly string[]).includes(status)) {
+          throw badRequest("Invalid status.");
+        }
+        const user = currentUser(res);
+        run("UPDATE users SET status = ? WHERE id = ?", [status, user.id]);
+        notifyAll({ type: "presence", userId: user.id, status });
+        res.json({ user: sanitizeUser({ ...user, status }) });
+      } catch (error) {
+        next(error);
+      }
+    },
+  );
+
+  // ---------------------------------------------------------------- servers
+
+  app.post(
+    "/api/servers",
+    requireAuth,
+    limit("write", 120, 60 * 1000, (_req, res) => currentUser(res).id),
+    (req, res, next) => {
+      try {
+        const user = currentUser(res);
+        const body = isRecord(req.body) ? req.body : {};
+        const name = requireString(body.name, 1, LIMITS.maxServerName, "Server name");
+        const serverId = createId("server");
+        const timestamp = now();
+        run(
+          "INSERT INTO servers (id, name, color, owner_id, invite_code, created_at) VALUES (?, ?, ?, ?, ?, ?)",
+          [serverId, name, "#6366f1", user.id, createInviteCode(), timestamp],
+        );
+        run("INSERT INTO server_members (server_id, user_id, joined_at) VALUES (?, ?, ?)", [
+          serverId,
+          user.id,
+          timestamp,
+        ]);
+        const channelIds: string[] = [];
+        for (const [channelName, maxParticipants] of [
+          ["general", 25],
+          ["lounge", 15],
+        ] as const) {
+          const channelId = createId("channel");
+          run(
+            "INSERT INTO channels (id, server_id, name, type, max_participants, created_at) VALUES (?, ?, ?, 'voice', ?, ?)",
+            [channelId, serverId, channelName, maxParticipants, timestamp],
+          );
+          channelIds.push(channelId);
+        }
+        refreshUsers([user.id]);
+        res.status(201).json({
+          server: mapServer(serverId),
+          channels: channelIds.map(mapChannel).filter(Boolean),
+        });
+      } catch (error) {
+        next(error);
+      }
+    },
+  );
+
+  app.post("/api/servers/join", requireAuth, (req, res, next) => {
+    try {
+      const user = currentUser(res);
+      const body = isRecord(req.body) ? req.body : {};
+      if (typeof body.invite !== "string") {
+        throw badRequest("Enter an invite link or code.");
+      }
+      const raw = optionalString(body.invite, LIMITS.maxInviteInput, "Invite");
+      const code = extractInviteCode(raw);
+      if (!code) {
+        res.json({ ok: false, error: "Enter an invite link or code." });
+        return;
+      }
+      const server = queryOne<{ id: string; invite_code: string }>(
+        "SELECT id, invite_code FROM servers WHERE invite_code = ? COLLATE NOCASE",
+        [code],
+      );
+      if (!server) {
+        res.json({ ok: false, error: "That invite is invalid or has expired." });
+        return;
+      }
+      if (isServerMember(server.id, user.id)) {
+        res.json({ ok: false, error: "You are already in that server." });
+        return;
+      }
+      run("INSERT INTO server_members (server_id, user_id, joined_at) VALUES (?, ?, ?)", [
+        server.id,
+        user.id,
+        now(),
+      ]);
+      refreshUsers(serverMemberIds(server.id));
+      res.json({ ok: true, serverId: server.id });
+    } catch (error) {
+      next(error);
+    }
+  });
+
+  app.post("/api/servers/:serverId/invite/reset", requireAuth, (req, res, next) => {
+    try {
+      const user = currentUser(res);
+      const serverId = req.params.serverId;
+      const server = queryOne<{ id: string; owner_id: string }>(
+        "SELECT id, owner_id FROM servers WHERE id = ?",
+        [serverId],
+      );
+      if (!server) {
+        throw notFound("Could not find that server.");
+      }
+      if (!isServerMember(server.id, user.id)) {
+        throw forbidden();
+      }
+      if (server.owner_id !== user.id) {
+        throw forbidden("Only the server owner can reset the invite code.");
+      }
+      const inviteCode = createInviteCode();
+      run("UPDATE servers SET invite_code = ? WHERE id = ?", [inviteCode, server.id]);
+      refreshUsers(serverMemberIds(server.id));
+      res.json({ ok: true, inviteCode });
+    } catch (error) {
+      next(error);
+    }
+  });
+
+  // ---------------------------------------------------------------- conversations
+
+  const assertUsersExist = (userIds: unknown): string[] => {
+    if (!Array.isArray(userIds)) {
+      throw badRequest("Select the people to add.");
+    }
+    const ids = userIds.filter((item): item is string => typeof item === "string");
+    if (ids.length !== userIds.length) {
+      throw badRequest("Invalid people list.");
+    }
+    for (const id of ids) {
+      if (!isId(id) || !findUser(id)) {
+        throw badRequest("Could not find one of those people.");
+      }
+    }
+    return [...new Set(ids)];
+  };
+
+  app.post(
+    "/api/conversations",
+    requireAuth,
+    limit("write", 120, 60 * 1000, (_req, res) => currentUser(res).id),
+    (req, res, next) => {
+      try {
+        const user = currentUser(res);
+        const body = isRecord(req.body) ? req.body : {};
+        const selected = assertUsersExist(body.participantIds).filter((id) => id !== user.id);
+        if (selected.length === 0) {
+          throw badRequest("Select at least one person.");
+        }
+        const type = selected.length > 1 ? "group" : "direct";
+        const total = selected.length + 1;
+        if (type === "group" && total > LIMITS.maxGroupParticipants) {
+          throw badRequest(`Group chats can have up to ${LIMITS.maxGroupParticipants} members.`);
+        }
+        const name =
+          type === "group"
+            ? optionalString(body.name, LIMITS.maxGroupName, "Group name").trim() ||
+              selected
+                .map((id) => findUser(id)?.full_name ?? "")
+                .filter(Boolean)
+                .join(", ")
+            : "";
+        const conversationId = createId("conversation");
+        const timestamp = now();
+        run(
+          "INSERT INTO conversations (id, name, type, created_at) VALUES (?, ?, ?, ?)",
+          [conversationId, name, type, timestamp],
+        );
+        for (const memberId of [user.id, ...selected]) {
+          run(
+            "INSERT INTO conversation_participants (conversation_id, user_id) VALUES (?, ?)",
+            [conversationId, memberId],
+          );
+        }
+        refreshUsers([user.id, ...selected]);
+        res.status(201).json(mapConversation(conversationId));
+      } catch (error) {
+        next(error);
+      }
+    },
+  );
+
+  app.post("/api/conversations/direct", requireAuth, (req, res, next) => {
+    try {
+      const user = currentUser(res);
+      const body = isRecord(req.body) ? req.body : {};
+      const otherUserId = body.userId;
+      if (!isId(otherUserId) || !findUser(otherUserId)) {
+        throw badRequest("Could not find that user.");
+      }
+      if (otherUserId === user.id) {
+        throw badRequest("You cannot start a direct chat with yourself.");
+      }
+      const existing = queryOne<{ id: string }>(
+        `SELECT c.id FROM conversations c
+         JOIN conversation_participants a ON a.conversation_id = c.id AND a.user_id = ?
+         JOIN conversation_participants b ON b.conversation_id = c.id AND b.user_id = ?
+         WHERE c.type = 'direct'
+           AND (SELECT COUNT(*) FROM conversation_participants cp WHERE cp.conversation_id = c.id) = 2
+         LIMIT 1`,
+        [user.id, otherUserId],
+      );
+      if (existing) {
+        res.json(mapConversation(existing.id));
+        return;
+      }
+      const conversationId = createId("conversation");
+      run("INSERT INTO conversations (id, name, type, created_at) VALUES (?, '', 'direct', ?)", [
+        conversationId,
+        now(),
+      ]);
+      run("INSERT INTO conversation_participants (conversation_id, user_id) VALUES (?, ?)", [
+        conversationId,
+        user.id,
+      ]);
+      run("INSERT INTO conversation_participants (conversation_id, user_id) VALUES (?, ?)", [
+        conversationId,
+        otherUserId,
+      ]);
+      refreshUsers([user.id, otherUserId]);
+      res.status(201).json(mapConversation(conversationId));
+    } catch (error) {
+      next(error);
+    }
+  });
+
+  // ---------------------------------------------------------------- messages
+
+  app.post(
+    "/api/messages",
+    requireAuth,
+    limit("messages", 60, 10 * 1000, (_req, res) => currentUser(res).id),
+    (req, res, next) => {
+      try {
+        const user = currentUser(res);
+        const body = isRecord(req.body) ? req.body : {};
+        const target = parseTarget(body.target);
+        const audience = targetAudience(user.id, target);
+        const content = requireString(body.content, 1, LIMITS.maxMessage, "Message");
+        const type = body.type === "image" || body.type === "file" ? body.type : "text";
+        const fileUrl = optionalString(body.fileUrl, LIMITS.maxFileUrl, "Attachment");
+        if (fileUrl && !/^(blob:|https?:\/\/)/i.test(fileUrl)) {
+          throw badRequest("Invalid attachment link.");
+        }
+        let replyToMessageId: string | null = null;
+        if (body.replyToMessageId !== undefined && body.replyToMessageId !== null) {
+          if (!isId(body.replyToMessageId)) {
+            throw badRequest("Invalid reply target.");
+          }
+          const original = loadMessage(body.replyToMessageId);
+          if (!original) {
+            throw badRequest("The message you replied to no longer exists.");
+          }
+          const sameTarget =
+            target.kind === "channel"
+              ? original.channelId === target.id
+              : original.conversationId === target.id;
+          if (!sameTarget) {
+            throw badRequest("The message you replied to is in another chat.");
+          }
+          replyToMessageId = original.id;
+        }
+
+        const messageId = createId("message");
+        const timestamp = now();
+        const mentions = extractMentions(content);
+        run(
+          `INSERT INTO messages (id, channel_id, conversation_id, sender_id, sender_name, content, type, file_url,
+             created_at, mentions, reply_to_message_id)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          [
+            messageId,
+            target.kind === "channel" ? target.id : null,
+            target.kind === "conversation" ? target.id : null,
+            user.id,
+            user.full_name,
+            content,
+            type,
+            fileUrl,
+            timestamp,
+            JSON.stringify(mentions),
+            replyToMessageId,
+          ],
+        );
+
+        const message = loadMessage(messageId);
+        let conversation = null;
+        if (target.kind === "conversation") {
+          run("UPDATE conversations SET last_message = ?, last_message_time = ? WHERE id = ?", [
+            content,
+            timestamp,
+            target.id,
+          ]);
+          conversation = mapConversation(target.id);
+        }
+        notifyUsers(audience, { type: "message", message, ...(conversation ? { conversation } : {}) });
+        const updatedChannels = target.kind === "channel" ? mapChannel(target.id) : null;
+        if (updatedChannels) {
+          notifyUsers(audience, { type: "channel", channel: updatedChannels });
+        }
+        res.status(201).json({ message, ...(conversation ? { conversation } : {}) });
+      } catch (error) {
+        next(error);
+      }
+    },
+  );
+
+  app.patch(
+    "/api/messages/:messageId",
+    requireAuth,
+    limit("write", 120, 60 * 1000, (_req, res) => currentUser(res).id),
+    (req, res, next) => {
+      try {
+        const user = currentUser(res);
+        const { message, audience } = loadMessageForUser(user.id, req.params.messageId);
+        if (message.senderId !== user.id) {
+          throw forbidden("You can only edit your own messages.");
+        }
+        if (message.unsent) {
+          throw badRequest("That message was unsent.");
+        }
+        const body = isRecord(req.body) ? req.body : {};
+        const content = requireString(body.content, 1, LIMITS.maxMessage, "Message");
+        run("UPDATE messages SET content = ?, edited_at = ?, mentions = ? WHERE id = ?", [
+          content,
+          now(),
+          JSON.stringify(extractMentions(content)),
+          message.id,
+        ]);
+        const updated = loadMessage(message.id);
+        if (updated?.conversationId) {
+          run("UPDATE conversations SET last_message = ? WHERE id = ? AND last_message_time = ?", [
+            content,
+            updated.conversationId,
+            message.createdAt,
+          ]);
+        }
+        const conversation = updated?.conversationId ? mapConversation(updated.conversationId) : null;
+        notifyUsers(audience, {
+          type: "message",
+          message: updated,
+          ...(conversation ? { conversation } : {}),
+        });
+        res.json({ message: updated });
+      } catch (error) {
+        next(error);
+      }
+    },
+  );
+
+  app.delete(
+    "/api/messages/:messageId",
+    requireAuth,
+    limit("write", 120, 60 * 1000, (_req, res) => currentUser(res).id),
+    (req, res, next) => {
+      try {
+        const user = currentUser(res);
+        const { message, audience } = loadMessageForUser(user.id, req.params.messageId);
+        if (message.senderId !== user.id) {
+          throw forbidden("You can only unsend your own messages.");
+        }
+        run("UPDATE messages SET unsent = 1, edited_at = NULL WHERE id = ?", [message.id]);
+        run("DELETE FROM message_reactions WHERE message_id = ?", [message.id]);
+        const updated = loadMessage(message.id);
+        notifyUsers(audience, { type: "message", message: updated });
+        res.json({ message: updated });
+      } catch (error) {
+        next(error);
+      }
+    },
+  );
+
+  app.post(
+    "/api/messages/:messageId/reactions",
+    requireAuth,
+    limit("write", 240, 60 * 1000, (_req, res) => currentUser(res).id),
+    (req, res, next) => {
+      try {
+        const user = currentUser(res);
+        const { message, audience } = loadMessageForUser(user.id, req.params.messageId);
+        const body = isRecord(req.body) ? req.body : {};
+        const emoji = requireString(body.emoji, 1, LIMITS.maxEmojiLength, "Reaction");
+        const existing = queryOne<{ emoji: string }>(
+          "SELECT emoji FROM message_reactions WHERE message_id = ? AND user_id = ?",
+          [message.id, user.id],
+        );
+        run("DELETE FROM message_reactions WHERE message_id = ? AND user_id = ?", [
+          message.id,
+          user.id,
+        ]);
+        if (!existing || existing.emoji !== emoji) {
+          run(
+            "INSERT INTO message_reactions (message_id, user_id, emoji, created_at) VALUES (?, ?, ?, ?)",
+            [message.id, user.id, emoji, now()],
+          );
+        }
+        const updated = loadMessage(message.id);
+        notifyUsers(audience, { type: "message", message: updated });
+        res.json({ message: updated });
+      } catch (error) {
+        next(error);
+      }
+    },
+  );
+
+  app.post(
+    "/api/messages/:messageId/pin",
+    requireAuth,
+    limit("write", 120, 60 * 1000, (_req, res) => currentUser(res).id),
+    (req, res, next) => {
+      try {
+        const user = currentUser(res);
+        const { message, audience } = loadMessageForUser(user.id, req.params.messageId);
+        run("UPDATE messages SET pinned = ? WHERE id = ?", [message.pinned ? 0 : 1, message.id]);
+        const updated = loadMessage(message.id);
+        notifyUsers(audience, { type: "message", message: updated });
+        res.json({ message: updated });
+      } catch (error) {
+        next(error);
+      }
+    },
+  );
+
+  app.post("/api/read", requireAuth, (req, res, next) => {
+    try {
+      const user = currentUser(res);
+      const body = isRecord(req.body) ? req.body : {};
+      const key = requireString(body.key, 1, LIMITS.maxReadKey, "Read key");
+      const at = now();
+      run(
+        `INSERT INTO read_state (user_id, key, at) VALUES (?, ?, ?)
+         ON CONFLICT(user_id, key) DO UPDATE SET at = excluded.at`,
+        [user.id, key, at],
+      );
+      res.json({ ok: true, at });
+    } catch (error) {
+      next(error);
+    }
+  });
+
+  // ---------------------------------------------------------------- friends
+
+  app.post(
+    "/api/friends/requests",
+    requireAuth,
+    limit("write", 120, 60 * 1000, (_req, res) => currentUser(res).id),
+    (req, res, next) => {
+      try {
+        const user = currentUser(res);
+        const body = isRecord(req.body) ? req.body : {};
+        const targetUserId = body.targetUserId;
+        if (!isId(targetUserId) || !findUser(targetUserId)) {
+          throw badRequest("Could not find that user.");
+        }
+        if (targetUserId === user.id) {
+          throw badRequest("You cannot add yourself as a friend.");
+        }
+        const existing = queryOne<{ id: string }>(
+          `SELECT id FROM friends
+           WHERE (requester_id = ? AND target_id = ?) OR (requester_id = ? AND target_id = ?)`,
+          [user.id, targetUserId, targetUserId, user.id],
+        );
+        if (existing) {
+          res.json({ friend: mapFriend(existing.id) });
+          return;
+        }
+        const friendId = createId("friend");
+        run(
+          "INSERT INTO friends (id, requester_id, target_id, status, created_at) VALUES (?, ?, ?, 'pending', ?)",
+          [friendId, user.id, targetUserId, now()],
+        );
+        refreshUsers([user.id, targetUserId]);
+        res.status(201).json({ friend: mapFriend(friendId) });
+      } catch (error) {
+        next(error);
+      }
+    },
+  );
+
+  app.patch(
+    "/api/friends/:friendId",
+    requireAuth,
+    limit("write", 120, 60 * 1000, (_req, res) => currentUser(res).id),
+    (req, res, next) => {
+      try {
+        const user = currentUser(res);
+        const friend = queryOne<{ id: string; requester_id: string; target_id: string }>(
+          "SELECT id, requester_id, target_id FROM friends WHERE id = ?",
+          [req.params.friendId],
+        );
+        if (!friend) {
+          throw notFound("Could not find that friend request.");
+        }
+        if (friend.requester_id !== user.id && friend.target_id !== user.id) {
+          throw forbidden();
+        }
+        const body = isRecord(req.body) ? req.body : {};
+        const status = body.status;
+        if (status !== "accepted" && status !== "declined" && status !== "pending") {
+          throw badRequest("Invalid friend status.");
+        }
+        run("UPDATE friends SET status = ? WHERE id = ?", [status, friend.id]);
+        refreshUsers([friend.requester_id, friend.target_id]);
+        res.json({ friend: mapFriend(friend.id) });
+      } catch (error) {
+        next(error);
+      }
+    },
+  );
+
+  app.delete(
+    "/api/friends/:friendId",
+    requireAuth,
+    limit("write", 120, 60 * 1000, (_req, res) => currentUser(res).id),
+    (req, res, next) => {
+      try {
+        const user = currentUser(res);
+        const friend = queryOne<{ id: string; requester_id: string; target_id: string }>(
+          "SELECT id, requester_id, target_id FROM friends WHERE id = ?",
+          [req.params.friendId],
+        );
+        if (!friend) {
+          throw notFound("Could not find that friend request.");
+        }
+        if (friend.requester_id !== user.id && friend.target_id !== user.id) {
+          throw forbidden();
+        }
+        run("DELETE FROM friends WHERE id = ?", [friend.id]);
+        refreshUsers([friend.requester_id, friend.target_id]);
+        res.json({ ok: true });
+      } catch (error) {
+        next(error);
+      }
+    },
+  );
+
+  // ---------------------------------------------------------------- meetings
+
+  app.post(
+    "/api/meetings",
+    requireAuth,
+    limit("write", 120, 60 * 1000, (_req, res) => currentUser(res).id),
+    (req, res, next) => {
+      try {
+        const user = currentUser(res);
+        const body = isRecord(req.body) ? req.body : {};
+        const title = optionalString(body.title, LIMITS.maxMeetingTitle, "Meeting title").trim() || "Quick meeting";
+        const startsAt = optionalString(body.startsAt, LIMITS.maxStartsAt, "Start time");
+        const requested = assertUsersExist(body.participantIds ?? []);
+        const participantIds = requested.includes(user.id) ? requested : [user.id, ...requested];
+        const meetingId = createId("meeting");
+        run("INSERT INTO meetings (id, title, starts_at, host_id, created_at) VALUES (?, ?, ?, ?, ?)", [
+          meetingId,
+          title,
+          startsAt,
+          user.id,
+          now(),
+        ]);
+        for (const participantId of participantIds) {
+          run("INSERT OR IGNORE INTO meeting_participants (meeting_id, user_id) VALUES (?, ?)", [
+            meetingId,
+            participantId,
+          ]);
+        }
+        refreshUsers(participantIds);
+        res.status(201).json({ meeting: mapMeeting(meetingId) });
+      } catch (error) {
+        next(error);
+      }
+    },
+  );
+
+  app.delete(
+    "/api/meetings/:meetingId",
+    requireAuth,
+    limit("write", 120, 60 * 1000, (_req, res) => currentUser(res).id),
+    (req, res, next) => {
+      try {
+        const user = currentUser(res);
+        const meeting = mapMeeting(req.params.meetingId);
+        if (!meeting) {
+          throw notFound("Could not find that meeting.");
+        }
+        if (meeting.hostId !== user.id) {
+          throw forbidden("Only the meeting host can delete it.");
+        }
+        run("DELETE FROM meetings WHERE id = ?", [meeting.id]);
+        refreshUsers(meeting.participantIds);
+        res.json({ ok: true });
+      } catch (error) {
+        next(error);
+      }
+    },
+  );
+
+  // ---------------------------------------------------------------- voice presence
+
+  app.post(
+    "/api/voice/join",
+    requireAuth,
+    limit("write", 120, 60 * 1000, (_req, res) => currentUser(res).id),
+    (req, res, next) => {
+      try {
+        const user = currentUser(res);
+        const body = isRecord(req.body) ? req.body : {};
+        const channelId = body.channelId;
+        if (!isId(channelId)) {
+          throw badRequest("Choose a voice channel.");
+        }
+        const serverId = channelServerId(channelId);
+        if (!serverId || !isServerMember(serverId, user.id)) {
+          throw notFound("Could not find that voice channel.");
+        }
+        run(
+          `INSERT INTO voice_sessions (user_id, channel_id, muted, deafened, updated_at)
+           VALUES (?, ?, 0, 0, ?)
+           ON CONFLICT(user_id) DO UPDATE SET channel_id = excluded.channel_id, updated_at = excluded.updated_at`,
+          [user.id, channelId, now()],
+        );
+        broadcastVoice();
+        res.json({ ok: true });
+      } catch (error) {
+        next(error);
+      }
+    },
+  );
+
+  app.post("/api/voice/leave", requireAuth, (req, res, next) => {
+    try {
+      const user = currentUser(res);
+      run("DELETE FROM voice_sessions WHERE user_id = ?", [user.id]);
+      broadcastVoice();
+      res.json({ ok: true });
+    } catch (error) {
+      next(error);
+    }
+  });
+
+  app.patch("/api/voice", requireAuth, (req, res, next) => {
+    try {
+      const user = currentUser(res);
+      const body = isRecord(req.body) ? req.body : {};
+      const row = queryOne<{ muted: number; deafened: number }>(
+        "SELECT muted, deafened FROM voice_sessions WHERE user_id = ?",
+        [user.id],
+      );
+      if (!row) {
+        res.json({ ok: true });
+        return;
+      }
+      const muted = typeof body.muted === "boolean" ? (body.muted ? 1 : 0) : row.muted;
+      const deafened = typeof body.deafened === "boolean" ? (body.deafened ? 1 : 0) : row.deafened;
+      run("UPDATE voice_sessions SET muted = ?, deafened = ?, updated_at = ? WHERE user_id = ?", [
+        muted,
+        deafened,
+        now(),
+        user.id,
+      ]);
+      broadcastVoice();
+      res.json({ ok: true });
+    } catch (error) {
+      next(error);
+    }
+  });
+
+  // ---------------------------------------------------------------- fallbacks
+
+  app.use("/api", (_req, res) => {
+    res.status(404).json({ error: "Not found." });
+  });
+
+  const distDir = resolve(process.env.STATIC_DIR ?? "dist");
+  if (existsSync(distDir)) {
+    app.use(express.static(distDir));
+    app.get(/^(?!\/api\/|\/ws$).*/, (_req, res) => {
+      res.sendFile(resolve(distDir, "index.html"));
+    });
+  }
+
+  app.use((error: unknown, _req: Request, res: Response, _next: NextFunction) => {
+    if (error instanceof HttpError) {
+      res.status(error.status).json({ error: error.message });
+      return;
+    }
+    const status = typeof (error as { status?: unknown })?.status === "number" ? (error as { status: number }).status : 500;
+    if (status === 400) {
+      res.status(400).json({ error: "Invalid request body." });
+      return;
+    }
+    if (status === 413) {
+      res.status(413).json({ error: "Request body is too large." });
+      return;
+    }
+    console.error("Unhandled request error:", error);
+    res.status(500).json({ error: "Something went wrong." });
+  });
+
+  return app;
+};
+
+

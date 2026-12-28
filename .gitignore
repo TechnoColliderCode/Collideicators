@@ -12,6 +12,9 @@ npm-shrinkwrap.json
 pnpm-lock.yaml
 yarn.lock
 
+# Local server data (SQLite database)
+server/data/
+
 # Build output
 dist/
 dist-ssr/

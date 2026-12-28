@@ -106,6 +106,8 @@ export interface ChatTarget {
 }
 
 export interface AppState {
+  /** Set by the browser data layer once the server state has loaded. */
+  hydrated?: boolean;
   currentUserId: string | null;
   users: User[];
   servers: Server[];

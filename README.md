@@ -1,7 +1,7 @@
 # Collideicator
 A Mashup Of All Chatting Apps (Discord, TeamTalk, Imessage, Whatsapp, google meet and Microsoft Teams)
 
-This is a normal Vite, React, and TypeScript chat app. The current development build uses local browser storage so the interface can run without a hosted backend while the real server plan is decided.
+This is a normal Vite, React, and TypeScript chat app with a Node, Express, SQLite and WebSocket backend. Accounts, servers, conversations, messages, friends and meetings are stored on the server, and live updates are pushed over a WebSocket gateway.
 
 ## Local Setup
 
@@ -10,10 +10,33 @@ npm install --package-lock=false
 npm run dev
 ```
 
+`npm run dev` starts two processes:
+
+- The web app on `http://127.0.0.1:5173`.
+- The backend API and WebSocket gateway on `http://127.0.0.1:8787`.
+
+The Vite dev server proxies `/api` and `/ws` to the backend, so the browser only talks to one address. See [docs/BACKEND.md](docs/BACKEND.md) for the API, the event protocol, security controls and the plan for calls and uploads.
+
+### Run only one part
+
+```bash
+npm run dev:web      # web app only
+npm run dev:server   # backend only, restarts on file changes
+```
+
+### Single server for production
+
+```bash
+npm run build
+npm start            # serves the API, WebSocket gateway and the built web app on port 8787
+```
+
+Backend settings are listed in `.env.example` (`PORT`, `HOST`, `DB_PATH`, `CLIENT_ORIGINS`, `STATIC_DIR`). The SQLite database is created at `server/data/collideicator.db` and is not committed.
+
 ## Checks
 
 ```bash
-npm run typecheck
+npm run typecheck   # web app and backend
 npm run lint
 npm run build
 ```
@@ -65,19 +88,22 @@ Borrowed from the apps this project mashes together:
 - If access is blocked or no device exists, the call panel shows a warning banner instead of pretending to be connected.
 - Mute, camera, and screen-share buttons toggle the actual media tracks, and the self view and present tiles render the live streams.
 - All tracks (mic, camera, screen) are stopped when you leave a call, leave voice, log out, or reset local data, so the camera light goes off.
-- Remote audio and video between two devices still needs a real backend; this build captures and renders your own media locally.
+- Voice room presence (who is in which room, mute and deafen state) is shared between users through the backend.
+- Remote audio and video streams between two devices are not connected yet. Calls still capture and show your own media locally. The WebSocket gateway is ready for WebRTC signaling; see [docs/BACKEND.md](docs/BACKEND.md#roadmap).
 
 ## Authentication
 
 - There are no demo accounts. Register a new account on the "Create an account" screen and log in with it.
-- The app starts empty: no seeded people, servers, channels, or messages. Create a server, invite or register more accounts on this device, and start chatting.
-- Invites are redeemed by other accounts on this device, since all data lives in local storage.
-- Passwords are stored only as a local hash in `localStorage` on this device. This is a stand in until a real backend exists, not production grade auth.
+- Both email and username must be unique. The app starts empty: no seeded people, servers, channels, or messages.
+- Passwords are stored on the server as salted scrypt hashes. The browser never stores your password.
+- After login the server issues a random session token. The browser keeps it in `localStorage` under `collideicator_session_v1` and sends it as `Authorization: Bearer <token>`. Sessions expire after 30 days and are deleted on logout.
+- Repeated failed logins for the same email or username lock that name for 60 seconds after 5 failures. Request rate limits also apply per IP and per account.
+- Invites are redeemed by any other account, on any device.
 
 ## Notes
 
-- Chat data is stored in `localStorage` under `gsc_state_v1`.
-- The session (who you are logged in as) is part of the same stored state and survives reloads until you log out.
-- Use the "Reset local data" button on the login screen or in the app footer to clear every conversation, server, and message while keeping the account you are logged in with.
-- There are no simulated replies or fake participants: you only see accounts that exist in your local storage, and messages only come from people using them.
+- Messages sent through the UI are saved on the server and appear for other users in real time. Reloading the page keeps your session and your chats.
+- Image attachments still use temporary browser links (`blob:`), so they only work in the browser that picked the file until real uploads are added.
+- The "Sign out" button in the app footer and "Clear saved login" on the login screen end the local session on this browser.
+- There are no simulated replies or fake participants: you only see accounts that exist on the server, and messages only come from people using them.
 - No hosted app SDK, generated entity schemas, or platform-specific Vite plugins are used.

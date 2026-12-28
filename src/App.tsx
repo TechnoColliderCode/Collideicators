@@ -293,39 +293,47 @@ function App() {
     }
   };
 
-  const sendMessage = (content: string, fileUrl = "", reply: Message | null = null) => {
+  const sendMessage = async (content: string, fileUrl = "", reply: Message | null = null) => {
     if (!currentUser || !activeTarget) {
       return;
     }
 
-    const message = localStore.sendMessage(
-      activeTarget,
-      currentUser,
-      content,
-      fileUrl ? "image" : "text",
-      fileUrl,
-      reply ? replyPayload(reply) : null,
-    );
-    setReplyTarget(null);
-    setAnnouncement(`Sent message: ${message.content}`);
-  };
-
-  const startDirectConversation = (otherUserId: string) => {
-    if (!currentUser) {
-      return;
+    try {
+      const message = await localStore.sendMessage(
+        activeTarget,
+        currentUser,
+        content,
+        fileUrl ? "image" : "text",
+        fileUrl,
+        reply ? replyPayload(reply) : null,
+      );
+      setReplyTarget(null);
+      setAnnouncement(`Sent message: ${message.content}`);
+    } catch (error) {
+      setAnnouncement(error instanceof Error ? error.message : "Could not send the message.");
     }
-
-    const conversation = localStore.getOrCreateDirectConversation(currentUser, otherUserId);
-    selectConversation(conversation.id);
   };
 
-  const createConversation = (selectedUsers: User[], groupName: string) => {
+  const startDirectConversation = async (otherUserId: string) => {
     if (!currentUser) {
       return;
     }
 
     try {
-      const conversation = localStore.createConversation(currentUser, selectedUsers, groupName);
+      const conversation = await localStore.getOrCreateDirectConversation(currentUser, otherUserId);
+      selectConversation(conversation.id);
+    } catch (error) {
+      setAnnouncement(error instanceof Error ? error.message : "Could not start the chat.");
+    }
+  };
+
+  const createConversation = async (selectedUsers: User[], groupName: string) => {
+    if (!currentUser) {
+      return;
+    }
+
+    try {
+      const conversation = await localStore.createConversation(currentUser, selectedUsers, groupName);
       setShowNewChat(false);
       selectConversation(conversation.id);
     } catch (error) {
@@ -333,26 +341,30 @@ function App() {
     }
   };
 
-  const createServer = (name: string) => {
+  const createServer = async (name: string) => {
     if (!currentUser) {
       return;
     }
 
-    const { server, channels: newChannels } = localStore.createServer(currentUser, name);
-    setShowCreateServer(false);
-    setActiveServerId(server.id);
-    setActiveChannelId(newChannels[0]?.id ?? null);
-    setActiveConversationId(null);
-    clearCallContext();
-    setAnnouncement(`Created server ${server.name}.`);
+    try {
+      const { server, channels: newChannels } = await localStore.createServer(currentUser, name);
+      setShowCreateServer(false);
+      setActiveServerId(server.id);
+      setActiveChannelId(newChannels[0]?.id ?? null);
+      setActiveConversationId(null);
+      clearCallContext();
+      setAnnouncement(`Created server ${server.name}.`);
+    } catch (error) {
+      setAnnouncement(error instanceof Error ? error.message : "Could not create the server.");
+    }
   };
 
-  const joinServerByInvite = (input: string) => {
+  const joinServerByInvite = async (input: string) => {
     if (!currentUser) {
       return { ok: false, error: "No account is signed in." };
     }
 
-    const result = localStore.joinServerByInvite(currentUser, input);
+    const result = await localStore.joinServerByInvite(currentUser, input);
     if (result.ok && result.serverId) {
       setShowJoinServer(false);
       setAnnouncement("Joined server from invite.");
@@ -417,7 +429,7 @@ function App() {
       .map((friend) =>
         friend.requesterId === currentUser.id ? friend.targetId : friend.requesterId,
       );
-    localStore.createMeeting(currentUser, title, startsAt, participantIds);
+    void localStore.createMeeting(currentUser, title, startsAt, participantIds);
     setAnnouncement(`Meeting scheduled: ${title}.`);
   };
 
@@ -500,6 +512,15 @@ function App() {
     setSearchQuery("");
     setAnnouncement("Logged out.");
   };
+
+  if (!snapshot.hydrated) {
+    return (
+      <main className="empty-page">
+        <h1>Collideicator</h1>
+        <p>Connecting to the server...</p>
+      </main>
+    );
+  }
 
   if (snapshot.currentUserId === null) {
     return (
@@ -729,9 +750,9 @@ function App() {
       </div>
 
       <footer className="app-footer">
-        <span>Local TypeScript prototype</span>
+        <span>Collideicator</span>
         <button type="button" onClick={resetLocalData}>
-          Reset local data
+          Sign out
         </button>
       </footer>
 
