@@ -69,13 +69,13 @@ export function AuthScreen({ onLogin, onRegister, onResetData }: AuthScreenProps
     <main className="auth-page">
       <section className="auth-card" aria-labelledby="auth-heading">
         <div className="auth-logo" aria-hidden="true">
-          GSC
+          C
         </div>
         <h1 id="auth-heading">{mode === "login" ? "Welcome back!" : "Create an account"}</h1>
         <p className="auth-subtitle">
           {mode === "login"
             ? "We're so excited to see you again!"
-            : "Join Galaxia Star Communicators"}
+            : "Join Collideicator"}
         </p>
 
         <form className="auth-form" onSubmit={submit}>

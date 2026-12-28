@@ -63,11 +63,11 @@ export function CallPanel({
     return () => window.clearInterval(timer);
   }, []);
 
-  const meetingCode = `gsc-${title.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "") || "call"}`;
+  const meetingCode = `col-${title.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "") || "call"}`;
 
   const copyLink = () => {
     void navigator.clipboard
-      ?.writeText(`https://galaxia.chat/${meetingCode}`)
+      ?.writeText(`https://collideicator.app/${meetingCode}`)
       .then(() => {
         setCopied(true);
         window.setTimeout(() => setCopied(false), 1800);

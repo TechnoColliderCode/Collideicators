@@ -52,6 +52,7 @@ const MAX_PASSWORD_LENGTH = 128;
 const MIN_USERNAME_LENGTH = 2;
 const MAX_USERNAME_LENGTH = 32;
 const MAX_MESSAGE_LENGTH = 4000;
+export const MAX_GROUP_PARTICIPANTS = 30;
 const MAX_FAILED_ATTEMPTS = 5;
 const LOCKOUT_MS = 60_000;
 const THROTTLE_KEY = "gsc_auth_throttle";
@@ -781,6 +782,9 @@ export const localStore = {
     const state = readState();
     const participants = [currentUser, ...selectedUsers];
     const type: ConversationKind = selectedUsers.length > 1 ? "group" : "direct";
+    if (type === "group" && participants.length > MAX_GROUP_PARTICIPANTS) {
+      throw new Error(`Group chats can have up to ${MAX_GROUP_PARTICIPANTS} members.`);
+    }
     const conversation: Conversation = {
       id: createId("conversation"),
       name: type === "group" ? name.trim() || selectedUsers.map((user) => user.fullName).join(", ") : "",

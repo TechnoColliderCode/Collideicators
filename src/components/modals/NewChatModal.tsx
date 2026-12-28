@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { MAX_GROUP_PARTICIPANTS } from "../../data/localStore";
 import type { User } from "../../types";
 import { Modal } from "./Modal";
 
@@ -20,6 +21,8 @@ export function NewChatModal({
   const [selected, setSelected] = useState<User[]>([]);
   const [groupName, setGroupName] = useState("");
   const otherUsers = users.filter((user) => user.id !== currentUser.id);
+  const maxOthers = MAX_GROUP_PARTICIPANTS - 1;
+  const atLimit = selected.length >= maxOthers;
 
   useEffect(() => {
     if (!open) {
@@ -47,7 +50,12 @@ export function NewChatModal({
           </label>
         )}
         <fieldset>
-          <legend>Select people</legend>
+          <legend>
+            Select people ({selected.length + 1} of {MAX_GROUP_PARTICIPANTS})
+          </legend>
+          <p className="empty-note">
+            Group chats can have up to {MAX_GROUP_PARTICIPANTS} members, including you.
+          </p>
           <div className="choice-list">
             {otherUsers.length === 0 && (
               <p className="empty-note">No other accounts yet.</p>
@@ -59,11 +67,14 @@ export function NewChatModal({
                   <input
                     type="checkbox"
                     checked={isSelected}
+                    disabled={!isSelected && atLimit}
                     onChange={() =>
                       setSelected((current) =>
                         isSelected
                           ? current.filter((item) => item.id !== user.id)
-                          : [...current, user],
+                          : current.length >= maxOthers
+                            ? current
+                            : [...current, user],
                       )
                     }
                   />

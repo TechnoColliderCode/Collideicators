@@ -324,9 +324,13 @@ function App() {
       return;
     }
 
-    const conversation = localStore.createConversation(currentUser, selectedUsers, groupName);
-    setShowNewChat(false);
-    selectConversation(conversation.id);
+    try {
+      const conversation = localStore.createConversation(currentUser, selectedUsers, groupName);
+      setShowNewChat(false);
+      selectConversation(conversation.id);
+    } catch (error) {
+      setAnnouncement(error instanceof Error ? error.message : "Could not create the conversation.");
+    }
   };
 
   const createServer = (name: string) => {
@@ -510,7 +514,7 @@ function App() {
   if (!currentUser) {
     return (
       <main className="empty-page">
-        <h1>Galaxia Star Communicators</h1>
+        <h1>Collideicator</h1>
         <p>Unable to load your saved account.</p>
         <button type="button" onClick={resetLocalData}>
           Reset local data
