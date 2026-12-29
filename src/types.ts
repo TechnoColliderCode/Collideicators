@@ -92,12 +92,61 @@ export interface VoiceSession {
   deafened: boolean;
 }
 
+export type MeetingRsvp = "yes" | "no" | "maybe";
+
 export interface Meeting {
   id: string;
   title: string;
   startsAt: string;
   hostId: string;
   participantIds: string[];
+  rsvps: { userId: string; response: MeetingRsvp }[];
+}
+
+export interface Circle {
+  id: string;
+  name: string;
+  memberIds: string[];
+}
+
+export interface Community {
+  id: string;
+  name: string;
+  description: string;
+  ownerId: string;
+  memberIds: string[];
+}
+
+export interface PostComment {
+  id: string;
+  authorId: string;
+  authorName: string;
+  content: string;
+  createdAt: string;
+}
+
+export interface ReshareRef {
+  id: string;
+  authorName: string;
+  content: string;
+  imageUrl: string;
+  collection: string;
+}
+
+export interface Post {
+  id: string;
+  authorId: string;
+  authorName: string;
+  communityId: string | null;
+  communityName: string | null;
+  collection: string;
+  content: string;
+  imageUrl: string;
+  linkUrl: string;
+  reshareOf: ReshareRef | null;
+  likes: string[];
+  comments: PostComment[];
+  createdAt: string;
 }
 
 export interface ChatTarget {
@@ -118,5 +167,12 @@ export interface AppState {
   lastRead: Record<string, string>;
   voice: VoiceSession;
   meetings: Meeting[];
+  circles: Circle[];
+  communities: Community[];
+  posts: Post[];
+  /** Muted keys: conversation:<id>, channel:<id>, user:<id>, collection:<name>. */
+  mutes: string[];
   typing: Record<string, string>;
+  /** Browser-only: room key -> user ids in that call. */
+  activeCalls?: Record<string, string[]>;
 }

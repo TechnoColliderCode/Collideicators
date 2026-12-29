@@ -7,6 +7,8 @@ import { FriendsView } from "./components/friends/FriendsView";
 import { ChatSidebar } from "./components/layout/ChatSidebar";
 import { MembersPanel } from "./components/layout/MembersPanel";
 import { ServerBar } from "./components/layout/ServerBar";
+import { ExploreView } from "./components/explore/ExploreView";
+import { AddPeopleModal } from "./components/modals/AddPeopleModal";
 import { CreateServerModal } from "./components/modals/CreateServerModal";
 import { InviteServerModal } from "./components/modals/InviteServerModal";
 import { JoinServerModal } from "./components/modals/JoinServerModal";
@@ -16,8 +18,9 @@ import type { NotificationItem } from "./components/utilities/RightSidebar";
 import { localStore, replyPayload } from "./data/localStore";
 import type { AuthResult } from "./data/localStore";
 import { mediaStore } from "./data/media";
+import { callRoomKey, callStore, parseCallRoomKey } from "./data/rtc";
 import { useGlobalShortcuts } from "./hooks/useGlobalShortcuts";
-import type { ChatTarget, Conversation, Message, PresenceStatus, User } from "./types";
+import type { ChatTarget, Conversation, Meeting, Message, PresenceStatus, User } from "./types";
 import { summarizeUnread, targetKey } from "./utils/chat";
 import { getConversationName } from "./utils/conversation";
 
@@ -25,6 +28,7 @@ interface ActiveCall {
   title: string;
   kind: "voice" | "video";
   participants: User[];
+  room: string;
 }
 
 function App() {
@@ -37,11 +41,14 @@ function App() {
   const [inviteServerId, setInviteServerId] = useState<string | null>(null);
   const [showNewChat, setShowNewChat] = useState(false);
   const [showFriends, setShowFriends] = useState(false);
+  const [showExplore, setShowExplore] = useState(false);
+  const [showAddPeople, setShowAddPeople] = useState(false);
   const [showMembers, setShowMembers] = useState(false);
   const [rightTab, setRightTab] = useState<"notifications" | "calendar" | null>(null);
   const [call, setCall] = useState<ActiveCall | null>(null);
   const [replyTarget, setReplyTarget] = useState<Message | null>(null);
   const [announcement, setAnnouncement] = useState("");
+  const [dismissedCalls, setDismissedCalls] = useState<Record<string, boolean>>({});
   const mainRef = useRef<HTMLElement | null>(null);
 
   const snapshot = useSyncExternalStore(
@@ -53,6 +60,11 @@ function App() {
     mediaStore.subscribe,
     mediaStore.getSnapshot,
     mediaStore.getSnapshot,
+  );
+  const callState = useSyncExternalStore(
+    callStore.subscribe,
+    callStore.getSnapshot,
+    callStore.getSnapshot,
   );
 
   useEffect(() => {
@@ -156,6 +168,12 @@ function App() {
     channels.forEach((channel) => {
       unread[channel.id] = summarizeUnread(snapshot, `channel:${channel.id}`, currentUser.id);
     });
+    for (const key of snapshot.mutes) {
+      const id = key.slice(key.indexOf(":") + 1);
+      if (unread[id]) {
+        unread[id] = { count: 0, mentions: 0 };
+      }
+    }
   }
 
   const voiceChannel = snapshot.channels.find((channel) => channel.id === snapshot.voice.channelId) ?? null;
@@ -186,6 +204,19 @@ function App() {
             id: friend.id,
             title: "Friend request",
             detail: `${friend.requesterName} wants to add you as a friend.`,
+          })),
+        ...snapshot.meetings
+          .filter((meeting) => {
+            const starts = new Date(meeting.startsAt).getTime();
+            return Number.isFinite(starts) && starts > Date.now() - 5 * 60_000 && starts < Date.now() + 30 * 60_000;
+          })
+          .map((meeting) => ({
+            id: `meeting-${meeting.id}`,
+            title: "Meeting starts soon",
+            detail: `${meeting.title} starts at ${new Date(meeting.startsAt).toLocaleTimeString(undefined, {
+              hour: "numeric",
+              minute: "2-digit",
+            })}.`,
           })),
         ...snapshot.messages
           .filter(
@@ -221,8 +252,15 @@ function App() {
     mainRef.current?.focus();
   }, [activeChannelId, activeConversationId, call, showFriends, inVoiceRoom]);
 
+  useEffect(() => {
+    if (callState.status === "error" && callState.error) {
+      setAnnouncement(callState.error);
+    }
+  }, [callState.status, callState.error]);
+
   const clearCallContext = () => {
     if (call) {
+      callStore.leave();
       mediaStore.releaseAll();
       if (snapshot.voice.channelId) {
         void mediaStore.ensureMic();
@@ -236,6 +274,7 @@ function App() {
   const selectServer = (serverId: string) => {
     const serverChannels = localStore.getChannels(serverId);
     setShowFriends(false);
+    setShowExplore(false);
     clearCallContext();
     setActiveServerId(serverId);
     setActiveConversationId(null);
@@ -259,6 +298,7 @@ function App() {
     setActiveChannelId(null);
     setActiveConversationId(conversations[0]?.id ?? null);
     setShowFriends(false);
+    setShowExplore(false);
     clearCallContext();
   };
 
@@ -267,6 +307,17 @@ function App() {
     setActiveServerId(null);
     setActiveChannelId(null);
     setShowFriends(false);
+    setShowExplore(false);
+    clearCallContext();
+  };
+
+  const openExplore = () => {
+    setShowExplore(true);
+    setShowFriends(false);
+    setActiveServerId(null);
+    setActiveChannelId(null);
+    setActiveConversationId(null);
+    setReplyTarget(null);
     clearCallContext();
   };
 
@@ -282,9 +333,11 @@ function App() {
     const channel = snapshot.channels.find((item) => item.id === channelId);
     localStore.joinVoice(channelId, currentUser.id);
     void mediaStore.ensureMic();
+    void callStore.join(callRoomKey("channel", channelId), { video: false });
     setAnnouncement(`Joined voice room ${channel?.name ?? ""}.`);
     clearCallContext();
     setShowFriends(false);
+    setShowExplore(false);
 
     if (channel) {
       setActiveServerId(channel.serverId);
@@ -396,28 +449,75 @@ function App() {
 
     setReplyTarget(null);
     setShowFriends(false);
+    const room = callRoomKey("conversation", activeConversation.id);
     setCall({
       title: getConversationName(activeConversation, currentUser?.id ?? ""),
       kind,
       participants,
+      room,
     });
     void mediaStore.ensureMic();
     if (kind === "video") {
       void mediaStore.ensureCamera();
     }
+    void callStore.join(room, { video: kind === "video" });
     setAnnouncement(`Started ${kind} call with ${chatTitle}.`);
   };
 
-  const joinMeeting = (title: string, participantIds: string[]) => {
-    const callParticipants = snapshot.users.filter((user) => participantIds.includes(user.id));
+  const joinMeeting = (meeting: Meeting) => {
+    const callParticipants = snapshot.users.filter((user) =>
+      meeting.participantIds.includes(user.id),
+    );
+    const room = callRoomKey("meeting", meeting.id);
     setShowFriends(false);
+    setShowExplore(false);
     setActiveServerId(null);
     setActiveChannelId(null);
     setReplyTarget(null);
-    setCall({ title, kind: "video", participants: callParticipants });
+    setCall({ title: meeting.title, kind: "video", participants: callParticipants, room });
     void mediaStore.ensureMic();
     void mediaStore.ensureCamera();
-    setAnnouncement(`Joined meeting: ${title}.`);
+    void callStore.join(room, { video: true });
+    setAnnouncement(`Joined meeting: ${meeting.title}.`);
+  };
+
+  const joinIncomingCall = (roomKey: string) => {
+    const parsed = parseCallRoomKey(roomKey);
+    if (!parsed || !currentUser) {
+      return;
+    }
+    if (parsed.kind === "conversation") {
+      const conversation = snapshot.conversations.find((item) => item.id === parsed.id);
+      if (!conversation) {
+        return;
+      }
+      const title = getConversationName(conversation, currentUser.id);
+      setShowFriends(false);
+      setShowExplore(false);
+      setActiveServerId(null);
+      setActiveChannelId(null);
+      setActiveConversationId(conversation.id);
+      setReplyTarget(null);
+      setCall({
+        title,
+        kind: "video",
+        participants: snapshot.users.filter((user) =>
+          conversation.participantIds.includes(user.id),
+        ),
+        room: roomKey,
+      });
+      void mediaStore.ensureMic();
+      void mediaStore.ensureCamera();
+      void callStore.join(roomKey, { video: true });
+      setAnnouncement(`Joined call in ${title}.`);
+      return;
+    }
+    if (parsed.kind === "meeting") {
+      const meeting = snapshot.meetings.find((item) => item.id === parsed.id);
+      if (meeting) {
+        joinMeeting(meeting);
+      }
+    }
   };
 
   const createMeeting = (title: string, startsAt: string) => {
@@ -462,6 +562,7 @@ function App() {
   };
 
   const resetLocalData = () => {
+    callStore.leave();
     localStore.resetLocalData();
     mediaStore.releaseAll();
     const state = localStore.snapshot();
@@ -502,6 +603,7 @@ function App() {
     applyAuthResult(await localStore.register(username, email, password));
 
   const handleLogout = () => {
+    callStore.leave();
     localStore.logout();
     mediaStore.releaseAll();
     setActiveServerId(null);
@@ -545,12 +647,98 @@ function App() {
   }
 
   const showMembersPanel = showMembers && Boolean(activeServer) && !call && !inVoiceRoom;
+  const mutedActiveTarget = activeTargetKey ? snapshot.mutes.includes(activeTargetKey) : false;
+  const parsedCallRoom = call ? parseCallRoomKey(call.room) : null;
+  const callParticipants: User[] = call
+    ? parsedCallRoom?.kind === "conversation"
+      ? (() => {
+          const conversation = snapshot.conversations.find((item) => item.id === parsedCallRoom.id);
+          return conversation
+            ? snapshot.users.filter((user) => conversation.participantIds.includes(user.id))
+            : call.participants;
+        })()
+      : parsedCallRoom?.kind === "meeting"
+        ? (() => {
+            const meeting = snapshot.meetings.find((item) => item.id === parsedCallRoom.id);
+            return meeting
+              ? snapshot.users.filter(
+                  (user) =>
+                    meeting.participantIds.includes(user.id) || user.id === meeting.hostId,
+                )
+              : call.participants;
+          })()
+        : call.participants
+    : [];
+
+  const incomingCalls = currentUser
+    ? Object.entries(snapshot.activeCalls ?? {})
+        .filter(
+          ([key, userIds]) =>
+            key !== callState.room &&
+            !dismissedCalls[key] &&
+            !key.startsWith("channel:") &&
+            userIds.some((id) => id !== currentUser.id),
+        )
+        .map(([key, userIds]) => {
+          const parsed = parseCallRoomKey(key);
+          if (!parsed) {
+            return null;
+          }
+          const names = userIds
+            .filter((id) => id !== currentUser.id)
+            .map((id) => snapshot.users.find((user) => user.id === id)?.fullName ?? "Someone")
+            .join(", ");
+          if (parsed.kind === "conversation") {
+            const conversation = snapshot.conversations.find((item) => item.id === parsed.id);
+            if (!conversation) {
+              return null;
+            }
+            return {
+              key,
+              label: `${names} started a call in ${getConversationName(conversation, currentUser.id)}`,
+            };
+          }
+          if (parsed.kind === "meeting") {
+            const meeting = snapshot.meetings.find((item) => item.id === parsed.id);
+            if (!meeting) {
+              return null;
+            }
+            return { key, label: `${names} joined the meeting ${meeting.title}` };
+          }
+          return null;
+        })
+        .filter((item): item is { key: string; label: string } => Boolean(item))
+    : [];
 
   return (
     <div className="app-shell">
       <a className="skip-link" href="#main-content">
         Skip to main content
       </a>
+      {incomingCalls.length > 0 && (
+        <div className="incoming-calls" role="region" aria-label="Incoming calls">
+          {incomingCalls.map((item) => (
+            <div key={item.key} className="incoming-call" role="status">
+              <span className="incoming-call-text">{item.label}</span>
+              <button
+                type="button"
+                className="incoming-call-join"
+                onClick={() => joinIncomingCall(item.key)}
+              >
+                Join
+              </button>
+              <button
+                type="button"
+                className="incoming-call-dismiss"
+                aria-label={`Dismiss call: ${item.label}`}
+                onClick={() => setDismissedCalls((current) => ({ ...current, [item.key]: true }))}
+              >
+                Dismiss
+              </button>
+            </div>
+          ))}
+        </div>
+      )}
       <div className="sr-only" aria-live="polite">
         {announcement}
       </div>
@@ -561,11 +749,13 @@ function App() {
 
       <ServerBar
         servers={servers}
-        activeServerId={activeServerId}
+        activeServerId={showExplore ? "__explore" : activeServerId}
+        showExplore={showExplore}
         onGoHome={goHome}
         onSelectServer={selectServer}
         onCreateServer={() => setShowCreateServer(true)}
         onJoinServer={() => setShowJoinServer(true)}
+        onShowExplore={openExplore}
       />
 
       <div className="workspace">
@@ -581,10 +771,14 @@ function App() {
           unread={unread}
           voice={snapshot.voice}
           voiceLabel={voiceLabel}
+          mutedKeys={snapshot.mutes}
+          showExplore={showExplore}
+          onShowExplore={openExplore}
           onSearchChange={setSearchQuery}
           onSelectConversation={selectConversation}
           onShowFriends={() => {
             setShowFriends(true);
+            setShowExplore(false);
             setActiveConversationId(null);
             setActiveChannelId(null);
             clearCallContext();
@@ -600,6 +794,7 @@ function App() {
           onLogout={handleLogout}
           onJoinVoice={joinVoice}
           onLeaveVoice={() => {
+            callStore.leave();
             localStore.leaveVoice();
             mediaStore.releaseAll();
             setAnnouncement("Left the voice room.");
@@ -616,20 +811,22 @@ function App() {
           aria-describedby="keyboard-shortcuts"
         >
           {call ? (
-            <SkypeCallPanel
+          <SkypeCallPanel
               title={call.title}
               kind={call.kind}
-              participants={call.participants}
+              participants={callParticipants}
               currentUserId={currentUser.id}
               muted={!media.micEnabled}
               cameraOn={media.cameraEnabled}
               sharing={media.screen === "live"}
-              mediaError={media.error}
+              mediaError={media.error ?? callState.error}
               cameraStream={mediaStore.getCameraStream()}
+              remotePeers={callState.peers}
               onToggleMute={toggleMediaMute}
               onToggleCamera={toggleCamera}
               onToggleScreen={toggleScreen}
               onEnd={() => {
+                callStore.leave();
                 setCall(null);
                 mediaStore.releaseAll();
                 if (snapshot.voice.channelId) {
@@ -637,16 +834,53 @@ function App() {
                 }
                 setAnnouncement("Call ended.");
               }}
+              onAddPeople={
+                parsedCallRoom?.kind === "conversation" || parsedCallRoom?.kind === "meeting"
+                  ? () => setShowAddPeople(true)
+                  : undefined
+              }
+            />
+          ) : showExplore ? (
+            <ExploreView
+              currentUser={currentUser}
+              posts={snapshot.posts}
+              communities={snapshot.communities}
+              mutes={snapshot.mutes}
+              onToggleMute={(key) => localStore.toggleMute(key)}
+              onCreateCommunity={async (name, description) => {
+                try {
+                  await localStore.createCommunity(name, description);
+                  setAnnouncement(`Created community ${name}.`);
+                } catch (error) {
+                  setAnnouncement(error instanceof Error ? error.message : "Could not create the community.");
+                }
+              }}
+              onJoinCommunity={(communityId) => localStore.joinCommunity(communityId)}
+              onLeaveCommunity={(communityId) => localStore.leaveCommunity(communityId)}
+              onDeleteCommunity={(communityId) => localStore.deleteCommunity(communityId)}
+              onCreatePost={(input) => localStore.createPost(input)}
+              onDeletePost={(postId) => localStore.deletePost(postId)}
+              onToggleLike={(postId) => localStore.togglePostLike(postId)}
+              onAddComment={(postId, text) => localStore.addPostComment(postId, text)}
+              onDeleteComment={(postId, commentId) => localStore.deletePostComment(postId, commentId)}
             />
           ) : showFriends ? (
             <FriendsView
               users={snapshot.users}
               friends={snapshot.friends}
+              circles={snapshot.circles}
               currentUser={currentUser}
               onStartConversation={startDirectConversation}
               onCreateFriendRequest={(targetUser) => localStore.createFriendRequest(currentUser, targetUser)}
               onAcceptFriend={(friendId) => localStore.updateFriendStatus(friendId, "accepted")}
               onDeleteFriend={(friendId) => localStore.deleteFriend(friendId)}
+              onCreateCircle={(name, memberIds) => {
+                void localStore.createCircle(name, memberIds).catch((error: unknown) => {
+                  setAnnouncement(error instanceof Error ? error.message : "Could not create the circle.");
+                });
+              }}
+              onUpdateCircle={(circleId, memberIds) => localStore.updateCircle(circleId, { memberIds })}
+              onDeleteCircle={(circleId) => localStore.deleteCircle(circleId)}
             />
           ) : inVoiceRoom && activeServer && voiceChannel ? (
             <div className="voice-room-layout">
@@ -660,13 +894,15 @@ function App() {
                   cameraOn={media.cameraEnabled}
                   sharing={media.screen === "live"}
                   speaking={media.speaking}
-                  mediaError={media.error}
+                  mediaError={media.error ?? callState.error}
                   cameraStream={mediaStore.getCameraStream()}
                   screenStream={mediaStore.getScreenStream()}
+                  remotePeers={callState.peers}
                   onToggleMute={toggleVoiceMute}
                   onToggleCamera={toggleCamera}
                   onToggleScreen={toggleScreen}
                   onEnd={() => {
+                    callStore.leave();
                     localStore.leaveVoice();
                     mediaStore.releaseAll();
                     setAnnouncement("Left the voice room.");
@@ -696,6 +932,12 @@ function App() {
                   onDelete={(messageId) => localStore.unsendMessage(messageId, currentUser)}
                   onStartVoiceCall={() => startChatCall("voice")}
                   onStartVideoCall={() => startChatCall("video")}
+                  muted={mutedActiveTarget}
+                  onToggleMute={() => {
+                    if (activeTargetKey) {
+                      localStore.toggleMute(activeTargetKey);
+                    }
+                  }}
                 />
               </aside>
             </div>
@@ -724,6 +966,12 @@ function App() {
               onStartVideoCall={() => startChatCall("video")}
               membersOpen={showMembers}
               onToggleMembers={() => setShowMembers((open) => !open)}
+              muted={mutedActiveTarget}
+              onToggleMute={() => {
+                if (activeTargetKey) {
+                  localStore.toggleMute(activeTargetKey);
+                }
+              }}
             />
           )}
 
@@ -742,10 +990,12 @@ function App() {
           activeTab={rightTab}
           notifications={notifications}
           meetings={snapshot.meetings}
+          currentUserId={currentUser.id}
           onChangeTab={setRightTab}
           onCreateMeeting={createMeeting}
-          onJoinMeeting={(meeting) => joinMeeting(meeting.title, meeting.participantIds)}
+          onJoinMeeting={(meeting) => joinMeeting(meeting)}
           onDeleteMeeting={(meetingId) => localStore.deleteMeeting(meetingId)}
+          onRsvpMeeting={(meetingId, response) => localStore.setMeetingRsvp(meetingId, response)}
         />
       </div>
 
@@ -780,9 +1030,26 @@ function App() {
       <NewChatModal
         open={showNewChat}
         users={snapshot.users}
+        circles={snapshot.circles}
         currentUser={currentUser}
         onClose={() => setShowNewChat(false)}
         onCreate={createConversation}
+      />
+      <AddPeopleModal
+        open={showAddPeople && Boolean(call)}
+        users={snapshot.users}
+        excludeIds={callParticipants.map((user) => user.id)}
+        onClose={() => setShowAddPeople(false)}
+        onSubmit={async (userIds) => {
+          if (!call) {
+            return { ok: false, error: "No call is active." };
+          }
+          const result = await localStore.inviteToCall(call.room, userIds);
+          if (result.ok) {
+            setAnnouncement("Added people to the call.");
+          }
+          return result;
+        }}
       />
     </div>
   );

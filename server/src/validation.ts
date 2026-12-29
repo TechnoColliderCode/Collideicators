@@ -14,6 +14,14 @@ export const LIMITS = {
   maxFileUrl: 2048,
   maxInviteInput: 400,
   maxStartsAt: 64,
+  maxCircleName: 40,
+  maxCommunityName: 60,
+  maxCommunityDesc: 300,
+  maxCollection: 40,
+  maxPost: 4000,
+  maxComment: 1000,
+  maxPostUrl: 2048,
+  maxMuteKey: 120,
 } as const;
 
 export class HttpError extends Error {

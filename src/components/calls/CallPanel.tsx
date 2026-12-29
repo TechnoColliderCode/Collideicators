@@ -10,8 +10,9 @@ import {
   VideoOff,
 } from "lucide-react";
 import { useEffect, useState } from "react";
+import type { RemotePeer } from "../../data/rtc";
 import type { User } from "../../types";
-import { StreamVideo } from "./StreamVideo";
+import { RemoteAudio, StreamVideo } from "./StreamVideo";
 
 interface CallPanelProps {
   title: string;
@@ -25,6 +26,7 @@ interface CallPanelProps {
   mediaError: string | null;
   cameraStream: MediaStream | null;
   screenStream: MediaStream | null;
+  remotePeers: RemotePeer[];
   onToggleMute: () => void;
   onToggleCamera: () => void;
   onToggleScreen: () => void;
@@ -49,6 +51,7 @@ export function CallPanel({
   mediaError,
   cameraStream,
   screenStream,
+  remotePeers,
   onToggleMute,
   onToggleCamera,
   onToggleScreen,
@@ -113,20 +116,37 @@ export function CallPanel({
           </div>
         )}
 
-        {others.map((user) => (
-          <div key={user.id} className="participant-tile">
-            <div className="avatar call-avatar" aria-hidden="true">
-              {user.fullName.charAt(0).toUpperCase()}
+        {others.map((user) => {
+          const peer = remotePeers.find((item) => item.userId === user.id);
+          const videoLive = Boolean(peer?.stream && (peer.cameraOn || peer.screenOn));
+          return (
+            <div key={user.id} className={`participant-tile ${videoLive ? "has-video" : ""}`}>
+              {videoLive && peer?.stream ? (
+                <StreamVideo
+                  stream={peer.stream}
+                  className="tile-video"
+                  label={`${user.fullName}'s ${peer.screenOn ? "shared screen" : "camera"}`}
+                  muted={false}
+                />
+              ) : (
+                <>
+                  {peer?.stream && <RemoteAudio stream={peer.stream} />}
+                  <div className="avatar call-avatar" aria-hidden="true">
+                    {user.fullName.charAt(0).toUpperCase()}
+                  </div>
+                </>
+              )}
+              <span className="tile-name">
+                {user.fullName}
+                {peer?.screenOn && " (presenting)"}
+                {user.status === "offline" && " (offline)"}
+              </span>
+              <span className="tile-status" aria-hidden="true">
+                {peer?.muted ? <MicOff size={13} className="muted-icon" /> : <Mic size={13} />}
+              </span>
             </div>
-            <span className="tile-name">
-              {user.fullName}
-              {user.status === "offline" && " (offline)"}
-            </span>
-            <span className="tile-status" aria-hidden="true">
-              <Mic size={13} />
-            </span>
-          </div>
-        ))}
+          );
+        })}
 
         {me && (
           <div

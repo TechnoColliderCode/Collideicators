@@ -4,12 +4,14 @@ import {
   MonitorUp,
   PhoneOff,
   TriangleAlert,
+  UserPlus,
   Video,
   VideoOff,
 } from "lucide-react";
 import { useEffect, useState } from "react";
+import type { RemotePeer } from "../../data/rtc";
 import type { User } from "../../types";
-import { StreamVideo } from "./StreamVideo";
+import { RemoteAudio, StreamVideo } from "./StreamVideo";
 
 interface SkypeCallPanelProps {
   title: string;
@@ -21,10 +23,12 @@ interface SkypeCallPanelProps {
   sharing: boolean;
   mediaError: string | null;
   cameraStream: MediaStream | null;
+  remotePeers: RemotePeer[];
   onToggleMute: () => void;
   onToggleCamera: () => void;
   onToggleScreen: () => void;
   onEnd: () => void;
+  onAddPeople?: () => void;
 }
 
 const formatDuration = (totalSeconds: number) => {
@@ -43,10 +47,12 @@ export function SkypeCallPanel({
   sharing,
   mediaError,
   cameraStream,
+  remotePeers,
   onToggleMute,
   onToggleCamera,
   onToggleScreen,
   onEnd,
+  onAddPeople,
 }: SkypeCallPanelProps) {
   const [elapsed, setElapsed] = useState(0);
 
@@ -59,6 +65,10 @@ export function SkypeCallPanel({
   const others = participants.filter((user) => user.id !== currentUserId);
   const primary = others[0];
   const cameraLive = cameraOn && Boolean(cameraStream);
+  const remotePeer = primary
+    ? remotePeers.find((peer) => peer.userId === primary.id)
+    : remotePeers[0];
+  const remoteVideo = Boolean(remotePeer?.stream && (remotePeer.cameraOn || remotePeer.screenOn));
 
   return (
     <section className="call-panel skype-panel" aria-labelledby="skype-call-heading">
@@ -79,16 +89,28 @@ export function SkypeCallPanel({
 
       <div className="skype-stage">
         <div className="skype-remote">
-          {kind === "video" ? (
-            <div className="skype-video-on" aria-hidden="true">
-              <span className="skype-video-label">
-                {primary ? `${primary.fullName.split(" ")[0]}'s camera` : "Camera"}
-              </span>
-            </div>
+          {remoteVideo && remotePeer?.stream ? (
+            <StreamVideo
+              stream={remotePeer.stream}
+              className="skype-remote-video"
+              label={`${primary?.fullName ?? "Remote"}'s ${remotePeer.screenOn ? "shared screen" : "camera"}`}
+              muted={false}
+            />
           ) : (
-            <div className="avatar skype-avatar" aria-hidden="true">
-              {(primary?.fullName ?? title).charAt(0).toUpperCase()}
-            </div>
+            <>
+              {remotePeer?.stream && <RemoteAudio stream={remotePeer.stream} />}
+              {kind === "video" ? (
+                <div className="skype-video-on" aria-hidden="true">
+                  <span className="skype-video-label">
+                    {primary ? `${primary.fullName.split(" ")[0]}'s camera` : "Camera"}
+                  </span>
+                </div>
+              ) : (
+                <div className="avatar skype-avatar" aria-hidden="true">
+                  {(primary?.fullName ?? title).charAt(0).toUpperCase()}
+                </div>
+              )}
+            </>
           )}
           <p className="skype-name">
             {others.length > 1 ? `${primary?.fullName ?? ""} +${others.length - 1}` : (primary?.fullName ?? title)}
@@ -153,6 +175,17 @@ export function SkypeCallPanel({
         >
           <MonitorUp aria-hidden="true" size={20} />
         </button>
+        {onAddPeople && (
+          <button
+            type="button"
+            className="skype-round"
+            aria-label="Add people to call"
+            aria-haspopup="dialog"
+            onClick={onAddPeople}
+          >
+            <UserPlus aria-hidden="true" size={20} />
+          </button>
+        )}
         <button type="button" className="skype-round skype-end" aria-label="End call" onClick={onEnd}>
           <PhoneOff aria-hidden="true" size={20} />
         </button>

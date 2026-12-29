@@ -4,6 +4,7 @@ import type {
   ChatTarget,
   Conversation,
   Friend,
+  MeetingRsvp,
   Message,
   MessageKind,
   PresenceStatus,
@@ -12,6 +13,15 @@ import type {
   User,
   VoiceSession,
 } from "../types";
+
+export interface NewPostInput {
+  content: string;
+  collection?: string;
+  communityId?: string | null;
+  imageUrl?: string;
+  linkUrl?: string;
+  reshareOfId?: string | null;
+}
 
 export interface AuthResult {
   ok: boolean;
@@ -25,6 +35,11 @@ export interface InviteResult {
   serverId?: string;
 }
 
+export interface CallEvent {
+  type: string;
+  [key: string]: unknown;
+}
+
 export const MAX_GROUP_PARTICIPANTS = 30;
 const MAX_MESSAGE_LENGTH = 4000;
 const TOKEN_KEY = "collideicator_session_v1";
@@ -32,6 +47,7 @@ const LEGACY_LOCAL_KEYS = ["gsc_state_v1", "gsc_auth_throttle"];
 
 interface StoreState extends AppState {
   hydrated: boolean;
+  activeCalls: Record<string, string[]>;
 }
 
 interface WireMessageEvent {
@@ -52,6 +68,7 @@ type WireEvent =
   | { type: "channel"; channel: Channel }
   | { type: "presence"; userId: string; status: PresenceStatus }
   | { type: "voice"; sessions: WireVoiceSession[] }
+  | { type: "call:presence"; room: string; userIds: string[] }
   | { type: "refresh" }
   | { type: "ready" }
   | { type: "unknown" };
@@ -85,7 +102,12 @@ const emptyState = (hydrated: boolean): StoreState => ({
   lastRead: {},
   voice: emptyVoice(),
   meetings: [],
+  circles: [],
+  communities: [],
+  posts: [],
+  mutes: [],
   typing: {},
+  activeCalls: {},
 });
 
 let state: StoreState = emptyState(false);
@@ -176,6 +198,59 @@ const api = async <T>(
 let socket: WebSocket | null = null;
 let reconnectTimer: number | null = null;
 let reconnectAttempts = 0;
+let socketReady = false;
+const readyWaiters: Array<(value: boolean) => void> = [];
+const callListeners = new Set<(event: CallEvent) => void>();
+
+const markSocketReady = (value: boolean) => {
+  socketReady = value;
+  if (value) {
+    readyWaiters.splice(0).forEach((resolve) => resolve(true));
+  }
+};
+
+export const callSignaling = {
+  subscribe(listener: (event: CallEvent) => void) {
+    callListeners.add(listener);
+    return () => {
+      callListeners.delete(listener);
+    };
+  },
+
+  waitUntilReady(timeoutMs: number): Promise<boolean> {
+    if (socket && socket.readyState === WebSocket.OPEN && socketReady) {
+      return Promise.resolve(true);
+    }
+    return new Promise<boolean>((resolve) => {
+      let settled = false;
+      const timer = window.setTimeout(() => {
+        if (settled) {
+          return;
+        }
+        settled = true;
+        resolve(false);
+      }, timeoutMs);
+      readyWaiters.push((value) => {
+        if (settled) {
+          return;
+        }
+        settled = true;
+        window.clearTimeout(timer);
+        resolve(value);
+      });
+    });
+  },
+
+  send(op: Record<string, unknown>): boolean {
+    if (!socket || socket.readyState !== WebSocket.OPEN || !socketReady) {
+      return false;
+    }
+    socket.send(JSON.stringify(op));
+    return true;
+  },
+};
+
+export const apiGet = <T>(path: string): Promise<T> => api<T>(path);
 
 const clearReconnect = () => {
   if (reconnectTimer !== null) {
@@ -186,6 +261,7 @@ const clearReconnect = () => {
 
 const closeSocket = () => {
   clearReconnect();
+  markSocketReady(false);
   const current = socket;
   socket = null;
   if (current) {
@@ -211,7 +287,13 @@ const connectSocket = () => {
 
   current.onmessage = (event) => {
     try {
-      handleEvent(JSON.parse(String(event.data)) as WireEvent);
+      const parsed = JSON.parse(String(event.data)) as { type?: unknown };
+      const type = typeof parsed?.type === "string" ? parsed.type : "";
+      if (type.startsWith("call:") && type !== "call:presence") {
+        callListeners.forEach((listener) => listener(parsed as CallEvent));
+        return;
+      }
+      handleEvent(parsed as WireEvent);
     } catch {
       // Ignore malformed events.
     }
@@ -220,6 +302,7 @@ const connectSocket = () => {
   current.onclose = () => {
     if (socket === current) {
       socket = null;
+      markSocketReady(false);
     }
     if (!getToken()) {
       return;
@@ -315,11 +398,23 @@ const handleEvent = (event: WireEvent) => {
       setState({ ...state, voice: applyVoiceSessions(event.sessions) });
       return;
     }
+    case "call:presence": {
+      const presence = event as unknown as { room: string; userIds: string[] };
+      const activeCalls = { ...state.activeCalls };
+      if (Array.isArray(presence.userIds) && presence.userIds.length > 0) {
+        activeCalls[presence.room] = presence.userIds;
+      } else {
+        delete activeCalls[presence.room];
+      }
+      setState({ ...state, activeCalls });
+      return;
+    }
     case "refresh": {
       scheduleRefresh();
       return;
     }
     case "ready": {
+      markSocketReady(true);
       void refreshState();
       return;
     }
@@ -353,7 +448,7 @@ async function refreshState(): Promise<void> {
   refreshPromise = (async () => {
     try {
       const data = await api<AppState>("/api/state");
-      setState({ ...data, hydrated: true });
+      setState({ ...data, hydrated: true, activeCalls: data.activeCalls ?? state.activeCalls });
       connectSocket();
     } catch (error) {
       if (error instanceof ApiError && error.status === 401) {
@@ -640,6 +735,127 @@ export const localStore = {
         refreshState(),
       ),
     );
+  },
+
+  setMeetingRsvp(meetingId: string, response: MeetingRsvp) {
+    runQuietly(
+      api(`/api/meetings/${encodeURIComponent(meetingId)}/rsvp`, {
+        method: "PATCH",
+        body: { response },
+      }).then(() => refreshState()),
+    );
+  },
+
+  async inviteToCall(room: string, userIds: string[]): Promise<{ ok: boolean; error?: string }> {
+    try {
+      await api("/api/calls/invite", { method: "POST", body: { room, userIds } });
+      await refreshState();
+      return { ok: true };
+    } catch (error) {
+      return { ok: false, error: errorMessage(error, "Could not add those people to the call.") };
+    }
+  },
+
+  async createCircle(name: string, memberIds: string[]) {
+    await api("/api/circles", { method: "POST", body: { name, memberIds } });
+    await refreshState();
+  },
+
+  updateCircle(circleId: string, patch: { name?: string; memberIds?: string[] }) {
+    runQuietly(
+      api(`/api/circles/${encodeURIComponent(circleId)}`, { method: "PATCH", body: patch }).then(
+        () => refreshState(),
+      ),
+    );
+  },
+
+  deleteCircle(circleId: string) {
+    runQuietly(
+      api(`/api/circles/${encodeURIComponent(circleId)}`, { method: "DELETE" }).then(() =>
+        refreshState(),
+      ),
+    );
+  },
+
+  async createCommunity(name: string, description: string) {
+    await api("/api/communities", { method: "POST", body: { name, description } });
+    await refreshState();
+  },
+
+  joinCommunity(communityId: string) {
+    runQuietly(
+      api(`/api/communities/${encodeURIComponent(communityId)}/join`, { method: "POST" }).then(
+        () => refreshState(),
+      ),
+    );
+  },
+
+  leaveCommunity(communityId: string) {
+    runQuietly(
+      api(`/api/communities/${encodeURIComponent(communityId)}/leave`, { method: "POST" }).then(
+        () => refreshState(),
+      ),
+    );
+  },
+
+  deleteCommunity(communityId: string) {
+    runQuietly(
+      api(`/api/communities/${encodeURIComponent(communityId)}`, { method: "DELETE" }).then(
+        () => refreshState(),
+      ),
+    );
+  },
+
+  async createPost(input: NewPostInput): Promise<{ ok: boolean; error?: string }> {
+    try {
+      await api("/api/posts", { method: "POST", body: input });
+      await refreshState();
+      return { ok: true };
+    } catch (error) {
+      return { ok: false, error: errorMessage(error, "Could not publish the post.") };
+    }
+  },
+
+  deletePost(postId: string) {
+    runQuietly(
+      api(`/api/posts/${encodeURIComponent(postId)}`, { method: "DELETE" }).then(() =>
+        refreshState(),
+      ),
+    );
+  },
+
+  togglePostLike(postId: string) {
+    runQuietly(
+      api(`/api/posts/${encodeURIComponent(postId)}/like`, { method: "POST" }).then(() =>
+        refreshState(),
+      ),
+    );
+  },
+
+  addPostComment(postId: string, content: string) {
+    const trimmed = content.trim();
+    if (!trimmed) {
+      return;
+    }
+    runQuietly(
+      api(`/api/posts/${encodeURIComponent(postId)}/comments`, {
+        method: "POST",
+        body: { content: trimmed.slice(0, 1000) },
+      }).then(() => refreshState()),
+    );
+  },
+
+  deletePostComment(postId: string, commentId: string) {
+    runQuietly(
+      api(
+        `/api/posts/${encodeURIComponent(postId)}/comments/${encodeURIComponent(commentId)}`,
+        { method: "DELETE" },
+      ).then(() => refreshState()),
+    );
+  },
+
+  toggleMute(key: string) {
+    runQuietly(api("/api/mutes", { method: "POST", body: { key } }).then(() => refreshState()));
   },
 
   async createServer(_owner: User, name: string): Promise<{ server: Server; channels: Channel[] }> {

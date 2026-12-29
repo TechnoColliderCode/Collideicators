@@ -1,11 +1,12 @@
 import { useEffect, useState } from "react";
 import { MAX_GROUP_PARTICIPANTS } from "../../data/localStore";
-import type { User } from "../../types";
+import type { Circle, User } from "../../types";
 import { Modal } from "./Modal";
 
 interface NewChatModalProps {
   open: boolean;
   users: User[];
+  circles?: Circle[];
   currentUser: User;
   onClose: () => void;
   onCreate: (selectedUsers: User[], groupName: string) => void;
@@ -14,6 +15,7 @@ interface NewChatModalProps {
 export function NewChatModal({
   open,
   users,
+  circles = [],
   currentUser,
   onClose,
   onCreate,
@@ -48,6 +50,43 @@ export function NewChatModal({
             Group name
             <input value={groupName} onChange={(event) => setGroupName(event.target.value)} />
           </label>
+        )}
+        {circles.length > 0 && (
+          <fieldset>
+            <legend>Pick a circle</legend>
+            <div className="circle-chips">
+              {circles.map((circle) => {
+                const members = circle.memberIds
+                  .filter((id) => id !== currentUser.id)
+                  .map((id) => otherUsers.find((user) => user.id === id))
+                  .filter((user): user is User => Boolean(user));
+                return (
+                  <button
+                    key={circle.id}
+                    type="button"
+                    className="chip-button"
+                    disabled={members.length === 0}
+                    onClick={() =>
+                      setSelected((current) => {
+                        const next = [...current];
+                        for (const member of members) {
+                          if (next.length >= maxOthers) {
+                            break;
+                          }
+                          if (!next.some((item) => item.id === member.id)) {
+                            next.push(member);
+                          }
+                        }
+                        return next;
+                      })
+                    }
+                  >
+                    {circle.name} ({members.length})
+                  </button>
+                );
+              })}
+            </div>
+          </fieldset>
         )}
         <fieldset>
           <legend>

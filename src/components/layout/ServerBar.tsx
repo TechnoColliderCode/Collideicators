@@ -1,4 +1,4 @@
-import { Home, Plus } from "lucide-react";
+import { Compass, Home, Plus } from "lucide-react";
 import type { CSSProperties } from "react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useRovingFocus } from "../../hooks/useRovingFocus";
@@ -7,19 +7,23 @@ import type { Server } from "../../types";
 interface ServerBarProps {
   servers: Server[];
   activeServerId: string | null;
+  showExplore?: boolean;
   onGoHome: () => void;
   onSelectServer: (serverId: string) => void;
   onCreateServer: () => void;
   onJoinServer: () => void;
+  onShowExplore?: () => void;
 }
 
 export function ServerBar({
   servers,
   activeServerId,
+  showExplore,
   onGoHome,
   onSelectServer,
   onCreateServer,
   onJoinServer,
+  onShowExplore,
 }: ServerBarProps) {
   const [menuOpen, setMenuOpen] = useState(false);
   const addWrapRef = useRef<HTMLDivElement | null>(null);
@@ -84,6 +88,18 @@ export function ServerBar({
       >
         <Home aria-hidden="true" size={18} />
       </button>
+      {onShowExplore && (
+        <button
+          type="button"
+          className={`server-button ${showExplore ? "active" : ""}`}
+          aria-label="Explore communities and posts"
+          aria-current={showExplore ? "page" : undefined}
+          onClick={onShowExplore}
+          style={{ "--server-color": "#ef4444" } as CSSProperties}
+        >
+          <Compass aria-hidden="true" size={18} />
+        </button>
+      )}
       <div className="server-divider" aria-hidden="true" />
       {servers.map((server) => (
         <button

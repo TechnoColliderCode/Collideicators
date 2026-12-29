@@ -1,4 +1,4 @@
-import { randomBytes } from "node:crypto";
+import { createHmac, randomBytes } from "node:crypto";
 import { existsSync } from "node:fs";
 import { resolve } from "node:path";
 import express from "express";
@@ -21,16 +21,20 @@ import {
   rateLimit,
   recordLoginFailure,
 } from "./rateLimit.js";
-import { notifyAll, notifyUsers } from "./realtime.js";
+import { notifyAll, notifyUsers, refreshCallPresence } from "./realtime.js";
 import {
   ALLOWED_STATUSES,
   buildState,
+  canSeeCommunityPost,
   channelServerId,
+  communityMemberIds,
   conversationParticipantIds,
   isConversationParticipant,
   isServerMember,
   listVoiceSessions,
   loadMessage,
+  loadPost,
+  postVisibleTo,
   serverMemberIds,
 } from "./state.js";
 import type { MessageDTO } from "./state.js";
@@ -305,6 +309,10 @@ const mapMeeting = (meetingId: string) => {
       "SELECT user_id FROM meeting_participants WHERE meeting_id = ?",
       [row.id],
     ).map((item) => item.user_id),
+    rsvps: query<{ user_id: string; response: string }>(
+      "SELECT user_id, response FROM meeting_rsvps WHERE meeting_id = ? ORDER BY updated_at ASC",
+      [row.id],
+    ).map((item) => ({ userId: item.user_id, response: item.response })),
   };
 };
 
@@ -314,6 +322,56 @@ const broadcastVoice = (): void => {
 
 const refreshUsers = (userIds: Iterable<string>): void => {
   notifyUsers(userIds, { type: "refresh" });
+};
+
+const parseIceServers = (): unknown[] => {
+  const raw = process.env.ICE_SERVERS;
+  if (raw) {
+    try {
+      const parsed: unknown = JSON.parse(raw);
+      if (Array.isArray(parsed) && parsed.length > 0) {
+        return parsed;
+      }
+    } catch {
+      console.warn("ICE_SERVERS is not valid JSON. Falling back to the default STUN server.");
+    }
+  }
+  return [{ urls: "stun:stun.l.google.com:19302" }];
+};
+
+const ICE_SERVERS = parseIceServers();
+
+// TURN relay with time-limited credentials (coturn REST API, RFC draft-uberti-behave-turn-rest-00).
+// Set TURN_URLS and TURN_SECRET to turn it on. The secret must match static-auth-secret in coturn.
+const TURN_URLS = (process.env.TURN_URLS ?? "")
+  .split(",")
+  .map((url) => url.trim())
+  .filter(Boolean);
+const TURN_SECRET = process.env.TURN_SECRET ?? "";
+const parsedTurnTtl = Number(process.env.TURN_TTL ?? 3600);
+const TURN_TTL_SECONDS = Number.isFinite(parsedTurnTtl)
+  ? Math.min(86400, Math.max(60, Math.floor(parsedTurnTtl)))
+  : 3600;
+const TURN_ENABLED = TURN_URLS.length > 0 && TURN_SECRET.length > 0;
+
+if (TURN_URLS.length > 0 && !TURN_SECRET) {
+  console.warn("TURN_URLS is set but TURN_SECRET is missing. TURN relay is off.");
+}
+
+const turnIceServers = (userId: string): unknown[] => {
+  if (!TURN_ENABLED) {
+    return [];
+  }
+  const expiresAt = Math.floor(Date.now() / 1000) + TURN_TTL_SECONDS;
+  const username = `${expiresAt}:${userId}`;
+  const credential = createHmac("sha1", TURN_SECRET).update(username).digest("base64");
+  return [
+    {
+      urls: TURN_URLS.length === 1 ? TURN_URLS[0] : TURN_URLS,
+      username,
+      credential,
+    },
+  ];
 };
 
 const allowedOrigins = (process.env.CLIENT_ORIGINS ?? "http://localhost:5173,http://127.0.0.1:5173")
@@ -1059,7 +1117,590 @@ export const createApp = () => {
     },
   );
 
+  // ---------------------------------------------------------------- circles, communities, posts
+
+  const parseUserList = (raw: unknown): string[] => {
+    if (raw === undefined || raw === null) {
+      return [];
+    }
+    return assertUsersExist(raw);
+  };
+
+  const mapCircle = (circleId: string) => {
+    const row = queryOne<{ id: string; user_id: string; name: string }>(
+      "SELECT id, user_id, name FROM circles WHERE id = ?",
+      [circleId],
+    );
+    if (!row) {
+      return null;
+    }
+    return {
+      id: row.id,
+      name: row.name,
+      memberIds: query<{ user_id: string }>("SELECT user_id FROM circle_members WHERE circle_id = ?", [
+        row.id,
+      ]).map((item) => item.user_id),
+    };
+  };
+
+  const mapCommunity = (communityId: string) => {
+    const row = queryOne<{ id: string; name: string; description: string; owner_id: string }>(
+      "SELECT id, name, description, owner_id FROM communities WHERE id = ?",
+      [communityId],
+    );
+    if (!row) {
+      return null;
+    }
+    return {
+      id: row.id,
+      name: row.name,
+      description: row.description,
+      ownerId: row.owner_id,
+      memberIds: communityMemberIds(row.id),
+    };
+  };
+
+  const optionalHttpUrl = (value: unknown, label: string): string => {
+    const url = optionalString(value, LIMITS.maxPostUrl, label).trim();
+    if (url && !/^https?:\/\//i.test(url)) {
+      throw badRequest(`${label} must start with http:// or https://.`);
+    }
+    return url;
+  };
+
+  app.post(
+    "/api/circles",
+    requireAuth,
+    limit("write", 120, 60 * 1000, (_req, res) => currentUser(res).id),
+    (req, res, next) => {
+      try {
+        const user = currentUser(res);
+        const body = isRecord(req.body) ? req.body : {};
+        const name = requireString(body.name, 1, LIMITS.maxCircleName, "Circle name");
+        const memberIds = parseUserList(body.memberIds);
+        const circleId = createId("circle");
+        run("INSERT INTO circles (id, user_id, name, created_at) VALUES (?, ?, ?, ?)", [
+          circleId,
+          user.id,
+          name,
+          now(),
+        ]);
+        run("INSERT OR IGNORE INTO circle_members (circle_id, user_id) VALUES (?, ?)", [circleId, user.id]);
+        for (const memberId of memberIds) {
+          run("INSERT OR IGNORE INTO circle_members (circle_id, user_id) VALUES (?, ?)", [
+            circleId,
+            memberId,
+          ]);
+        }
+        notifyUsers([user.id], { type: "refresh" });
+        res.status(201).json({ circle: mapCircle(circleId) });
+      } catch (error) {
+        next(error);
+      }
+    },
+  );
+
+  app.patch(
+    "/api/circles/:circleId",
+    requireAuth,
+    limit("write", 120, 60 * 1000, (_req, res) => currentUser(res).id),
+    (req, res, next) => {
+      try {
+        const user = currentUser(res);
+        const circle = queryOne<{ id: string; user_id: string }>(
+          "SELECT id, user_id FROM circles WHERE id = ?",
+          [req.params.circleId],
+        );
+        if (!circle) {
+          throw notFound("Could not find that circle.");
+        }
+        if (circle.user_id !== user.id) {
+          throw forbidden();
+        }
+        const body = isRecord(req.body) ? req.body : {};
+        if (body.name !== undefined) {
+          const name = requireString(body.name, 1, LIMITS.maxCircleName, "Circle name");
+          run("UPDATE circles SET name = ? WHERE id = ?", [name, circle.id]);
+        }
+        if (body.memberIds !== undefined) {
+          const memberIds = parseUserList(body.memberIds);
+          run("DELETE FROM circle_members WHERE circle_id = ?", [circle.id]);
+          for (const memberId of [user.id, ...memberIds]) {
+            run("INSERT OR IGNORE INTO circle_members (circle_id, user_id) VALUES (?, ?)", [
+              circle.id,
+              memberId,
+            ]);
+          }
+        }
+        notifyUsers([user.id], { type: "refresh" });
+        res.json({ circle: mapCircle(circle.id) });
+      } catch (error) {
+        next(error);
+      }
+    },
+  );
+
+  app.delete(
+    "/api/circles/:circleId",
+    requireAuth,
+    limit("write", 120, 60 * 1000, (_req, res) => currentUser(res).id),
+    (req, res, next) => {
+      try {
+        const user = currentUser(res);
+        const circle = queryOne<{ id: string; user_id: string }>(
+          "SELECT id, user_id FROM circles WHERE id = ?",
+          [req.params.circleId],
+        );
+        if (!circle) {
+          throw notFound("Could not find that circle.");
+        }
+        if (circle.user_id !== user.id) {
+          throw forbidden();
+        }
+        run("DELETE FROM circles WHERE id = ?", [circle.id]);
+        notifyUsers([user.id], { type: "refresh" });
+        res.json({ ok: true });
+      } catch (error) {
+        next(error);
+      }
+    },
+  );
+
+  app.post(
+    "/api/communities",
+    requireAuth,
+    limit("write", 120, 60 * 1000, (_req, res) => currentUser(res).id),
+    (req, res, next) => {
+      try {
+        const user = currentUser(res);
+        const body = isRecord(req.body) ? req.body : {};
+        const name = requireString(body.name, 1, LIMITS.maxCommunityName, "Community name");
+        const description = optionalString(
+          body.description,
+          LIMITS.maxCommunityDesc,
+          "Description",
+        ).trim();
+        const communityId = createId("community");
+        const timestamp = now();
+        run(
+          "INSERT INTO communities (id, name, description, owner_id, created_at) VALUES (?, ?, ?, ?, ?)",
+          [communityId, name, description, user.id, timestamp],
+        );
+        run("INSERT INTO community_members (community_id, user_id, joined_at) VALUES (?, ?, ?)", [
+          communityId,
+          user.id,
+          timestamp,
+        ]);
+        notifyAll({ type: "refresh" });
+        res.status(201).json({ community: mapCommunity(communityId) });
+      } catch (error) {
+        next(error);
+      }
+    },
+  );
+
+  app.post("/api/communities/:communityId/join", requireAuth, (req, res, next) => {
+    try {
+      const user = currentUser(res);
+      const community = mapCommunity(req.params.communityId);
+      if (!community) {
+        throw notFound("Could not find that community.");
+      }
+      if (!community.memberIds.includes(user.id)) {
+        run("INSERT OR IGNORE INTO community_members (community_id, user_id, joined_at) VALUES (?, ?, ?)", [
+          community.id,
+          user.id,
+          now(),
+        ]);
+        notifyAll({ type: "refresh" });
+      }
+      res.json({ community: mapCommunity(community.id) });
+    } catch (error) {
+      next(error);
+    }
+  });
+
+  app.post("/api/communities/:communityId/leave", requireAuth, (req, res, next) => {
+    try {
+      const user = currentUser(res);
+      const community = mapCommunity(req.params.communityId);
+      if (!community) {
+        throw notFound("Could not find that community.");
+      }
+      if (community.ownerId === user.id) {
+        throw badRequest("The owner must delete the community instead of leaving it.");
+      }
+      run("DELETE FROM community_members WHERE community_id = ? AND user_id = ?", [
+        community.id,
+        user.id,
+      ]);
+      notifyAll({ type: "refresh" });
+      res.json({ ok: true });
+    } catch (error) {
+      next(error);
+    }
+  });
+
+  app.delete(
+    "/api/communities/:communityId",
+    requireAuth,
+    limit("write", 120, 60 * 1000, (_req, res) => currentUser(res).id),
+    (req, res, next) => {
+      try {
+        const user = currentUser(res);
+        const community = mapCommunity(req.params.communityId);
+        if (!community) {
+          throw notFound("Could not find that community.");
+        }
+        if (community.ownerId !== user.id) {
+          throw forbidden("Only the community owner can delete it.");
+        }
+        run("DELETE FROM communities WHERE id = ?", [community.id]);
+        notifyAll({ type: "refresh" });
+        res.json({ ok: true });
+      } catch (error) {
+        next(error);
+      }
+    },
+  );
+
+  app.post(
+    "/api/posts",
+    requireAuth,
+    limit("messages", 60, 10 * 1000, (_req, res) => currentUser(res).id),
+    (req, res, next) => {
+      try {
+        const user = currentUser(res);
+        const body = isRecord(req.body) ? req.body : {};
+        const content = optionalString(body.content, LIMITS.maxPost, "Post").trim();
+        const collectionRaw = optionalString(body.collection, LIMITS.maxCollection, "Collection").trim();
+        const collection = collectionRaw || "General";
+        const imageUrl = optionalHttpUrl(body.imageUrl, "Image link");
+        const linkUrl = optionalHttpUrl(body.linkUrl, "Post link");
+        let communityId: string | null = null;
+        if (body.communityId !== undefined && body.communityId !== null && body.communityId !== "") {
+          if (!isId(body.communityId)) {
+            throw badRequest("Invalid community.");
+          }
+          if (!canSeeCommunityPost(body.communityId, user.id)) {
+            throw forbidden("Join that community before you post in it.");
+          }
+          communityId = body.communityId;
+        }
+        let resharedFrom: string | null = null;
+        if (body.reshareOfId !== undefined && body.reshareOfId !== null && body.reshareOfId !== "") {
+          if (!isId(body.reshareOfId) || !postVisibleTo(body.reshareOfId, user.id)) {
+            throw notFound("Could not find that post.");
+          }
+          resharedFrom = body.reshareOfId;
+        }
+        if (!content && !imageUrl && !linkUrl && !resharedFrom) {
+          throw badRequest("Write something, add a link, or reshare a post.");
+        }
+        const postId = createId("post");
+        run(
+          `INSERT INTO posts (id, author_id, community_id, collection, content, image_url, link_url, reshared_from, created_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          [postId, user.id, communityId, collection, content, imageUrl, linkUrl, resharedFrom, now()],
+        );
+        notifyAll({ type: "refresh" });
+        res.status(201).json({ post: loadPost(postId, user.id) });
+      } catch (error) {
+        next(error);
+      }
+    },
+  );
+
+  app.patch(
+    "/api/posts/:postId",
+    requireAuth,
+    limit("write", 120, 60 * 1000, (_req, res) => currentUser(res).id),
+    (req, res, next) => {
+      try {
+        const user = currentUser(res);
+        const post = postVisibleTo(req.params.postId, user.id) ? loadPost(req.params.postId, user.id) : null;
+        if (!post) {
+          throw notFound("Could not find that post.");
+        }
+        if (post.authorId !== user.id) {
+          throw forbidden("You can only edit your own posts.");
+        }
+        const body = isRecord(req.body) ? req.body : {};
+        const content = requireString(body.content, 1, LIMITS.maxPost, "Post");
+        run("UPDATE posts SET content = ? WHERE id = ?", [content, post.id]);
+        notifyAll({ type: "refresh" });
+        res.json({ post: loadPost(post.id, user.id) });
+      } catch (error) {
+        next(error);
+      }
+    },
+  );
+
+  app.delete(
+    "/api/posts/:postId",
+    requireAuth,
+    limit("write", 120, 60 * 1000, (_req, res) => currentUser(res).id),
+    (req, res, next) => {
+      try {
+        const user = currentUser(res);
+        const post = postVisibleTo(req.params.postId, user.id) ? loadPost(req.params.postId, user.id) : null;
+        if (!post) {
+          throw notFound("Could not find that post.");
+        }
+        if (post.authorId !== user.id) {
+          throw forbidden("You can only delete your own posts.");
+        }
+        run(
+          `UPDATE posts SET reshared_from = NULL,
+             content = CASE WHEN content = '' THEN 'The reshared post was removed.' ELSE content END
+           WHERE reshared_from = ?`,
+          [post.id],
+        );
+        run("DELETE FROM posts WHERE id = ?", [post.id]);
+        notifyAll({ type: "refresh" });
+        res.json({ ok: true });
+      } catch (error) {
+        next(error);
+      }
+    },
+  );
+
+  const requireVisiblePost = (userId: string, postId: string) => {
+    if (!isId(postId) || !postVisibleTo(postId, userId)) {
+      throw notFound("Could not find that post.");
+    }
+    return postId;
+  };
+
+  app.post(
+    "/api/posts/:postId/like",
+    requireAuth,
+    limit("write", 240, 60 * 1000, (_req, res) => currentUser(res).id),
+    (req, res, next) => {
+      try {
+        const user = currentUser(res);
+        const postId = requireVisiblePost(user.id, req.params.postId);
+        const existing = queryOne<{ ok: number }>(
+          "SELECT 1 AS ok FROM post_likes WHERE post_id = ? AND user_id = ?",
+          [postId, user.id],
+        );
+        if (existing) {
+          run("DELETE FROM post_likes WHERE post_id = ? AND user_id = ?", [postId, user.id]);
+        } else {
+          run("INSERT INTO post_likes (post_id, user_id, created_at) VALUES (?, ?, ?)", [
+            postId,
+            user.id,
+            now(),
+          ]);
+        }
+        notifyAll({ type: "refresh" });
+        res.json({ post: loadPost(postId, user.id) });
+      } catch (error) {
+        next(error);
+      }
+    },
+  );
+
+  app.post(
+    "/api/posts/:postId/comments",
+    requireAuth,
+    limit("write", 240, 60 * 1000, (_req, res) => currentUser(res).id),
+    (req, res, next) => {
+      try {
+        const user = currentUser(res);
+        const postId = requireVisiblePost(user.id, req.params.postId);
+        const body = isRecord(req.body) ? req.body : {};
+        const content = requireString(body.content, 1, LIMITS.maxComment, "Comment");
+        run(
+          "INSERT INTO post_comments (id, post_id, author_id, content, created_at) VALUES (?, ?, ?, ?, ?)",
+          [createId("comment"), postId, user.id, content, now()],
+        );
+        notifyAll({ type: "refresh" });
+        res.status(201).json({ post: loadPost(postId, user.id) });
+      } catch (error) {
+        next(error);
+      }
+    },
+  );
+
+  app.delete(
+    "/api/posts/:postId/comments/:commentId",
+    requireAuth,
+    limit("write", 120, 60 * 1000, (_req, res) => currentUser(res).id),
+    (req, res, next) => {
+      try {
+        const user = currentUser(res);
+        const postId = requireVisiblePost(user.id, req.params.postId);
+        const post = loadPost(postId, user.id);
+        const comment = post?.comments.find((item) => item.id === req.params.commentId);
+        if (!post || !comment) {
+          throw notFound("Could not find that comment.");
+        }
+        if (comment.authorId !== user.id && post.authorId !== user.id) {
+          throw forbidden("You can only delete your own comments.");
+        }
+        run("DELETE FROM post_comments WHERE id = ? AND post_id = ?", [comment.id, postId]);
+        notifyAll({ type: "refresh" });
+        res.json({ post: loadPost(postId, user.id) });
+      } catch (error) {
+        next(error);
+      }
+    },
+  );
+
+  app.post("/api/mutes", requireAuth, (req, res, next) => {
+    try {
+      const user = currentUser(res);
+      const body = isRecord(req.body) ? req.body : {};
+      const key = requireString(body.key, 1, LIMITS.maxMuteKey, "Mute key");
+      const hasControlChar = [...key].some((character) => character.charCodeAt(0) < 32);
+      if (hasControlChar || !/^(conversation|channel|user|collection):./.test(key)) {
+        throw badRequest("Invalid mute key.");
+      }
+      const existing = queryOne<{ ok: number }>(
+        "SELECT 1 AS ok FROM mutes WHERE user_id = ? AND key = ?",
+        [user.id, key],
+      );
+      if (existing) {
+        run("DELETE FROM mutes WHERE user_id = ? AND key = ?", [user.id, key]);
+      } else {
+        run("INSERT INTO mutes (user_id, key, created_at) VALUES (?, ?, ?)", [user.id, key, now()]);
+      }
+      notifyUsers([user.id], { type: "refresh" });
+      res.json({ muted: !existing });
+    } catch (error) {
+      next(error);
+    }
+  });
+
+  app.patch(
+    "/api/meetings/:meetingId/rsvp",
+    requireAuth,
+    limit("write", 120, 60 * 1000, (_req, res) => currentUser(res).id),
+    (req, res, next) => {
+      try {
+        const user = currentUser(res);
+        const meeting = mapMeeting(req.params.meetingId);
+        if (!meeting) {
+          throw notFound("Could not find that meeting.");
+        }
+        const audience = meeting.participantIds.includes(meeting.hostId)
+          ? meeting.participantIds
+          : [meeting.hostId, ...meeting.participantIds];
+        if (!audience.includes(user.id)) {
+          throw forbidden();
+        }
+        const body = isRecord(req.body) ? req.body : {};
+        const response = body.response;
+        if (response !== "yes" && response !== "no" && response !== "maybe") {
+          throw badRequest("Choose yes, no, or maybe.");
+        }
+        run(
+          `INSERT INTO meeting_rsvps (meeting_id, user_id, response, updated_at) VALUES (?, ?, ?, ?)
+           ON CONFLICT(meeting_id, user_id) DO UPDATE SET response = excluded.response, updated_at = excluded.updated_at`,
+          [meeting.id, user.id, response, now()],
+        );
+        refreshUsers(audience);
+        res.json({ meeting: mapMeeting(meeting.id) });
+      } catch (error) {
+        next(error);
+      }
+    },
+  );
+
+  app.post(
+    "/api/calls/invite",
+    requireAuth,
+    limit("write", 120, 60 * 1000, (_req, res) => currentUser(res).id),
+    (req, res, next) => {
+      try {
+        const user = currentUser(res);
+        const body = isRecord(req.body) ? req.body : {};
+        if (typeof body.room !== "string" || !/^(conversation|meeting):/.test(body.room)) {
+          throw badRequest("Invalid call room.");
+        }
+        const separator = body.room.indexOf(":");
+        const kind = body.room.slice(0, separator);
+        const roomId = body.room.slice(separator + 1);
+        if (!isId(roomId)) {
+          throw badRequest("Invalid call room.");
+        }
+        const validateInvited = () => {
+          const list = assertUsersExist(body.userIds);
+          if (list.length === 0) {
+            throw badRequest("Select at least one person.");
+          }
+          return list;
+        };
+        let audience: string[];
+        if (kind === "conversation") {
+          const isMember = isConversationParticipant(roomId, user.id);
+          const conversation = isMember ? mapConversation(roomId) : null;
+          if (!conversation) {
+            throw notFound("Could not find that chat.");
+          }
+          const invited = validateInvited();
+          const fresh = invited.filter((id) => !conversation.participantIds.includes(id));
+          if (fresh.length === 0) {
+            throw badRequest("Those people are already in this chat.");
+          }
+          if (conversation.participantIds.length + fresh.length > LIMITS.maxGroupParticipants) {
+            throw badRequest(
+              `Calls can have up to ${LIMITS.maxGroupParticipants} people.`,
+            );
+          }
+          for (const memberId of fresh) {
+            run("INSERT OR IGNORE INTO conversation_participants (conversation_id, user_id) VALUES (?, ?)", [
+              roomId,
+              memberId,
+            ]);
+          }
+          if (conversation.type === "direct") {
+            run("UPDATE conversations SET type = 'group' WHERE id = ? AND type = 'direct'", [roomId]);
+          }
+          audience = [...conversation.participantIds, ...fresh];
+        } else {
+          const meeting = mapMeeting(roomId);
+          if (!meeting) {
+            throw notFound("Could not find that meeting.");
+          }
+          if (meeting.hostId !== user.id) {
+            throw forbidden("Only the meeting host can invite people.");
+          }
+          const invited = validateInvited();
+          const existing = meeting.participantIds.includes(meeting.hostId)
+            ? meeting.participantIds
+            : [meeting.hostId, ...meeting.participantIds];
+          const fresh = invited.filter((id) => !existing.includes(id));
+          if (fresh.length === 0) {
+            throw badRequest("Those people are already invited.");
+          }
+          if (existing.length + fresh.length > LIMITS.maxGroupParticipants) {
+            throw badRequest(`Meetings can have up to ${LIMITS.maxGroupParticipants} people.`);
+          }
+          for (const memberId of fresh) {
+            run("INSERT OR IGNORE INTO meeting_participants (meeting_id, user_id) VALUES (?, ?)", [
+              roomId,
+              memberId,
+            ]);
+          }
+          audience = [...existing, ...fresh];
+        }
+        refreshUsers(audience);
+        refreshCallPresence(body.room);
+        res.json({ ok: true });
+      } catch (error) {
+        next(error);
+      }
+    },
+  );
+
   // ---------------------------------------------------------------- voice presence
+
+  app.get("/api/voice/ice", requireAuth, (_req, res) => {
+    const user = currentUser(res);
+    res.json({ iceServers: [...ICE_SERVERS, ...turnIceServers(user.id)] });
+  });
 
   app.post(
     "/api/voice/join",

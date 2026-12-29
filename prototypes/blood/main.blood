@@ -1,0 +1,63 @@
+namespace proto
+
+// Small Blood proof for Collideicator: a message, its checks and JSON.
+@derive(std.Json, Eq, Show)
+pub struct Message {
+    id: u64
+    author: str
+    text: str
+}
+
+pub const MAX_TEXT: u64 = 4000
+
+pub fn clean(text: str) -> str {
+    text.trim()
+}
+
+pub fn check(text: str) -> Option<str> {
+    let t = clean(text)
+    if t.is_empty() {
+        return .None
+    }
+    if t.len() > MAX_TEXT {
+        return .None
+    }
+    .Some(t)
+}
+
+pub fn encode(move m: Message) -> str {
+    std.json.encode(m)
+}
+
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let text = check("  hello from Blood  ") ?? "no text"
+    let m = Message { id: 1, author: "ada", text }
+    std.sys.Stdio.write_out("${encode(m)}\n")?
+}
+
+test "clean trims spaces" {
+    assert clean("  hi  ") == "hi"
+}
+
+test "check refuses empty text" {
+    assert check("   ").is_none()
+}
+
+test "check keeps a normal message" {
+    let got = check("  hello  ")
+    assert got.is_some()
+    let .Some(text) = got else { return }
+    assert text == "hello"
+}
+
+test "check refuses a message over the limit" {
+    let long = std.text.join(Vec.filled<str>(MAX_TEXT + 1, "x"), "")
+    assert check(long).is_none()
+}
+
+test "message encodes to JSON" {
+    let m = Message { id: 7, author: "ada", text: "hi" }
+    let json = encode(m)
+    assert json.contains("\"id\":7")
+    assert json.contains("\"author\":\"ada\"")
+}

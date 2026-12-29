@@ -29,6 +29,10 @@ Settings (see `.env.example`):
 | `CLIENT_ORIGINS` | `http://localhost:5173,http://127.0.0.1:5173` | Browser origins allowed to call the API across origins. |
 | `STATIC_DIR` | `dist` | Built web app folder served by the backend. |
 | `DISABLE_RATE_LIMITS` | `0` | Test-only switch. Never set it in production. |
+| `ICE_SERVERS` | `[{"urls":"stun:stun.l.google.com:19302"}]` | JSON list of STUN/TURN servers given to browsers for WebRTC calls. |
+| `TURN_URLS` | (empty) | Comma-separated TURN relay URLs, for example `turn:turn.example.com:3478?transport=udp,turn:turn.example.com:3478?transport=tcp`. Turns on TURN when `TURN_SECRET` is also set. |
+| `TURN_SECRET` | (empty) | Shared secret for time-limited TURN credentials. Must match `static-auth-secret` in coturn. |
+| `TURN_TTL` | `3600` | Lifetime of TURN credentials in seconds (60 to 86400). |
 
 The Vite dev server proxies `/api` and `/ws` to `http://127.0.0.1:8787`, so the browser uses same-origin URLs and the production CSP (`connect-src 'self'`) keeps working.
 
@@ -41,11 +45,11 @@ The Vite dev server proxies `/api` and `/ws` to `http://127.0.0.1:8787`, so the 
 | `server/src/auth.ts` | scrypt password hashing, session tokens, `requireAuth` middleware. |
 | `server/src/db.ts` | SQLite connection, schema, small query helpers. |
 | `server/src/state.ts` | Builds the per-user state snapshot and shared authorization helpers. |
-| `server/src/realtime.ts` | WebSocket gateway: identify, per-user connections, event delivery. |
+| `server/src/realtime.ts` | WebSocket gateway: identify, per-user connections, event delivery, call rooms and call signaling. |
 | `server/src/rateLimit.ts` | Request rate limits and login failure lockout. |
 | `server/src/validation.ts` | Shared limits, input checks and HTTP error helpers. |
 
-The browser data layer is `src/data/localStore.ts`. It keeps the old method names used by the UI, but every method now calls the API. It caches the latest state, applies WebSocket events, and reconnects the socket with backoff.
+The browser data layer is `src/data/localStore.ts`. It keeps the old method names used by the UI, but every method now calls the API. It caches the latest state, applies WebSocket events, and reconnects the socket with backoff. `src/data/rtc.ts` is the WebRTC manager: it opens peer connections, swaps tracks for mute/camera/screen share, and listens to the signaling events.
 
 ## REST API
 
@@ -75,7 +79,11 @@ All bodies are JSON. Errors return `{ "error": "message" }` with a correct statu
   "friends": [{ "id", "requesterId", "requesterName", "targetId", "targetName", "status" }],
   "lastRead": { "channel:<id>": "2026-01-01T00:00:00.000Z" },
   "voice": { "channelId", "participantIds", "muted", "deafened" },
-  "meetings": [{ "id", "title", "startsAt", "hostId", "participantIds" }],
+  "meetings": [{ "id", "title", "startsAt", "hostId", "participantIds", "rsvps": [{ "userId", "response" }] }],
+  "circles": [{ "id", "name", "memberIds" }],
+  "communities": [{ "id", "name", "description", "ownerId", "memberIds" }],
+  "posts": [{ "id", "authorId", "authorName", "communityId", "communityName", "collection", "content", "imageUrl", "linkUrl", "reshareOf", "likes", "comments", "createdAt" }],
+  "mutes": ["collection:Updates"],
   "typing": {}
 }
 ```
@@ -111,6 +119,30 @@ Only data the user is allowed to see is included: servers they are a member of, 
 | POST | `/api/voice/join` | `{ channelId }` – must be a member of the server |
 | POST | `/api/voice/leave` | – |
 | PATCH | `/api/voice` | `{ muted?, deafened? }` |
+| GET | `/api/voice/ice` | – (returns `{ iceServers }` for WebRTC from `ICE_SERVERS` plus time-limited TURN credentials when TURN is set) |
+
+### Circles, communities, posts, mutes, RSVP, call invites
+
+| Method | Path | Body | Notes |
+| --- | --- | --- | --- |
+| POST | `/api/circles` | `{ name, memberIds? }` | Private friends list. Owner is always a member. |
+| PATCH | `/api/circles/:id` | `{ name?, memberIds? }` | Owner only. Replaces the member list when given. |
+| DELETE | `/api/circles/:id` | – | Owner only. |
+| POST | `/api/communities` | `{ name, description? }` | Creator becomes owner and first member. |
+| POST | `/api/communities/:id/join` | – | Join a community. |
+| POST | `/api/communities/:id/leave` | – | Leave a community. The owner cannot leave. |
+| DELETE | `/api/communities/:id` | – | Owner only. Deletes its posts too. |
+| POST | `/api/posts` | `{ content, collection?, communityId?, imageUrl?, linkUrl?, reshareOfId? }` | Image and link URLs must start with `http(s)://`. Community posts need membership. `collection` defaults to `General`. |
+| PATCH | `/api/posts/:id` | `{ content }` | Author only. |
+| DELETE | `/api/posts/:id` | – | Author only. Reshares of it stay and get a note when they have no text. |
+| POST | `/api/posts/:id/like` | – | Toggles your +1. |
+| POST | `/api/posts/:id/comments` | `{ content }` | Adds a comment. |
+| DELETE | `/api/posts/:id/comments/:commentId` | – | Comment author or post author. |
+| POST | `/api/mutes` | `{ key }` | Toggles a mute. Key is `conversation:<id>`, `channel:<id>`, `user:<id>` or `collection:<name>`. |
+| PATCH | `/api/meetings/:id/rsvp` | `{ response }` | `yes`, `no` or `maybe`. Host and participants only. |
+| POST | `/api/calls/invite` | `{ room, userIds }` | Adds people to a `conversation:<id>` call chat (any member) or a `meeting:<id>` call (host only). Up to 30 people. Newcomers get an invite banner through call presence. |
+
+`GET /api/state` also returns `circles`, `communities`, `posts` (with `likes`, `comments` and `reshareOf`), `mutes`, and `rsvps` on each meeting. Posts in a community are only returned to its members, its owner and the post author.
 
 ## WebSocket gateway
 
@@ -132,8 +164,34 @@ Server events:
 | `presence` | A user changed their status | `{ type, userId, status }` |
 | `voice` | Someone joined, left, muted or deafened | `{ type, sessions: [{ userId, channelId, muted, deafened }] }` |
 | `refresh` | Servers, conversations, friends or meetings changed | `{ type }` – client re-fetches `/api/state` |
+| `call:presence` | Someone joined or left a call room the user can see | `{ type, room, userIds }` – `room` is `channel:<id>`, `conversation:<id>` or `meeting:<id>` |
+| `call:peers` | Reply to `call:join` | `{ type, room, self, peers: [{ sessionId, userId }] }` |
+| `call:peer-joined` | Another socket joined the same call room | `{ type, room, peer: { sessionId, userId } }` |
+| `call:peer-left` | Another socket left the call room | `{ type, room, sessionId }` |
+| `call:signal` | Forwarded offer, answer or ICE candidate | `{ type, room, from, userId, data }` |
+| `call:state` | A peer changed mute, camera or screen share | `{ type, room, from, userId, state: { cameraOn, screenOn, muted } }` |
+| `call:error` | Call request was rejected | `{ type, error }` |
 
 The browser reconnects with backoff and re-fetches state after every reconnect, so missed events are repaired.
+
+## Calls (WebRTC)
+
+Calls use the WebSocket gateway for signaling and send media peer-to-peer (DTLS-SRTP). Each call is a room named `channel:<id>`, `conversation:<id>` or `meeting:<id>`. The server checks who can use the room: server members for channels, conversation members for chats, and meeting host or participants for meetings.
+
+Client-to-server messages on the identified socket:
+
+| Message | Purpose |
+| --- | --- |
+| `{ op: "call:join", room }` | Join the room. The server replies with `call:peers` and tells the other people in the room `call:peer-joined`. |
+| `{ op: "call:signal", to, data }` | Send an offer or answer (`data.description`) or an ICE candidate (`data.candidate`) to one socket in the same room. |
+| `{ op: "call:state", state }` | Share `{ cameraOn, screenOn, muted }` with the other peers in the room. |
+| `{ op: "call:leave" }` | Leave the room. The other peers get `call:peer-left`. |
+
+A socket belongs to one call room at a time. Each peer connection has one audio and one video transceiver; camera, screen share and mute use `replaceTrack`, so no renegotiation is needed after the first offer. The newcomer sends the offers to the peers already in the room. Before joining, the browser fetches `GET /api/voice/ice` for the STUN/TURN list.
+
+For users behind strict NATs or firewalls, add a TURN relay. Set `TURN_URLS` and `TURN_SECRET` on the server. Then `GET /api/voice/ice` adds a TURN entry with a short-lived username (`<expiry>:<userId>`) and password (HMAC-SHA1 of the username with the secret, base64). This is the coturn REST API format, so the secret never goes to the browser. `TURN_TTL` sets the lifetime (default 3600 seconds). Browsers get fresh credentials each time they join a call. You can also use `ICE_SERVERS` with fixed TURN credentials instead.
+
+To run your own relay, use the files in `deploy/coturn/`: `turnserver.conf` for a normal coturn install, or `docker-compose.yml` for Docker. Open port 3478 (TCP and UDP) and the relay port range 49160-49200 (UDP), and use the same secret in `TURN_SECRET` and in coturn. For a hosted TURN service, set `TURN_URLS` and `TURN_SECRET` (if the provider gives a shared secret) or put the provider's static credentials in `ICE_SERVERS`. Mesh works for small rooms; for larger rooms add an SFU later.
 
 ## Security controls in place
 
@@ -149,16 +207,6 @@ The browser reconnects with backoff and re-fetches state after every reconnect, 
 ## Roadmap
 
 The parts below are planned next. The current design leaves room for each one.
-
-### Real calls (WebRTC)
-
-The WebSocket gateway is the signaling channel. Add binary-safe ops on the identified socket:
-
-- `{ op: "call:join", channelId }` → server replies with the current participant list and their `sessionId`s.
-- `{ op: "call:offer", to, sdp }` / `{ op: "call:answer", to, sdp }` / `{ op: "call:ice", to, candidate }` → forwarded to the target user's sockets that are in the same voice channel. The server checks that both users are members of that channel's server.
-- `{ op: "call:leave" }` → removes the peer and tells the room.
-
-Media flows peer-to-peer (DTLS-SRTP). For users behind strict NATs, add a TURN server (for example coturn) and put its credentials in the ICE server list from a new endpoint `GET /api/voice/ice`. Mesh works for small rooms; for larger rooms add an SFU later.
 
 ### Real file uploads
 

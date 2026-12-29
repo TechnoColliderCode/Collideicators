@@ -1,31 +1,46 @@
-import { Check, Search, UserPlus, X } from "lucide-react";
+import { Check, Search, Trash2, UserPlus, X } from "lucide-react";
 import { useMemo, useState } from "react";
 import { useRovingFocus } from "../../hooks/useRovingFocus";
-import type { Friend, User } from "../../types";
+import type { Circle, Friend, User } from "../../types";
 
 interface FriendsViewProps {
   users: User[];
   friends: Friend[];
+  circles: Circle[];
   currentUser: User;
   onStartConversation: (userId: string) => void;
   onCreateFriendRequest: (targetUser: User) => void;
   onAcceptFriend: (friendId: string) => void;
   onDeleteFriend: (friendId: string) => void;
+  onCreateCircle: (name: string, memberIds: string[]) => void;
+  onUpdateCircle: (circleId: string, memberIds: string[]) => void;
+  onDeleteCircle: (circleId: string) => void;
 }
 
 export function FriendsView({
   users,
   friends,
+  circles,
   currentUser,
   onStartConversation,
   onCreateFriendRequest,
   onAcceptFriend,
   onDeleteFriend,
+  onCreateCircle,
+  onUpdateCircle,
+  onDeleteCircle,
 }: FriendsViewProps) {
-  const [tab, setTab] = useState<"online" | "all" | "pending" | "add">("online");
+  const [tab, setTab] = useState<"online" | "all" | "pending" | "add" | "circles">("online");
   const [search, setSearch] = useState("");
+  const [circleName, setCircleName] = useState("");
 
   const accepted = friends.filter((friend) => friend.status === "accepted");
+  const acceptedUsers = accepted
+    .map((friend) => {
+      const otherId = friend.requesterId === currentUser.id ? friend.targetId : friend.requesterId;
+      return users.find((user) => user.id === otherId);
+    })
+    .filter((user): user is User => Boolean(user));
   const pending = friends.filter((friend) => friend.status === "pending");
   const onlineFriends = accepted.filter((friend) => {
     const otherId = friend.requesterId === currentUser.id ? friend.targetId : friend.requesterId;
@@ -52,8 +67,9 @@ export function FriendsView({
       { id: "all", label: "All", count: accepted.length },
       { id: "pending", label: "Pending", count: pending.length },
       { id: "add", label: "Add Friend", count: 0 },
+      { id: "circles", label: "Circles", count: circles.length },
     ],
-    [accepted.length, onlineFriends.length, pending.length],
+    [accepted.length, circles.length, onlineFriends.length, pending.length],
   );
   const { getItemProps } = useRovingFocus({
     ids: tabs.map((item) => item.id),
@@ -101,7 +117,83 @@ export function FriendsView({
         aria-labelledby={`friends-tab-${tab}`}
         tabIndex={0}
       >
-        {tab === "add" ? (
+        {tab === "circles" ? (
+          <>
+            <p className="empty-note add-search">
+              Circles are your own lists of friends, like "School" or "Work". Use them to pick people fast
+              for group chats and calls.
+            </p>
+            <form
+              className="circle-create"
+              onSubmit={(event) => {
+                event.preventDefault();
+                if (!circleName.trim()) {
+                  return;
+                }
+                onCreateCircle(circleName.trim(), []);
+                setCircleName("");
+              }}
+            >
+              <label className="search-field">
+                <span className="sr-only">New circle name</span>
+                <input
+                  value={circleName}
+                  onChange={(event) => setCircleName(event.target.value.slice(0, 40))}
+                  placeholder="New circle name"
+                />
+              </label>
+              <button type="submit" disabled={!circleName.trim()}>
+                Create circle
+              </button>
+            </form>
+            {circles.length === 0 ? (
+              <p className="empty-note">No circles yet. Create one above.</p>
+            ) : (
+              circles.map((circle) => (
+                <article key={circle.id} className="circle-card">
+                  <header>
+                    <strong>{circle.name}</strong>
+                    <button
+                      type="button"
+                      className="icon-button"
+                      aria-label={`Delete circle ${circle.name}`}
+                      onClick={() => onDeleteCircle(circle.id)}
+                    >
+                      <Trash2 aria-hidden="true" size={15} />
+                    </button>
+                  </header>
+                  {acceptedUsers.length === 0 ? (
+                    <p className="empty-note">Add friends first, then put them in this circle.</p>
+                  ) : (
+                    <div className="circle-members">
+                      {acceptedUsers.map((user) => {
+                        const inCircle = circle.memberIds.includes(user.id);
+                        return (
+                          <label key={user.id} className="choice-row">
+                            <input
+                              type="checkbox"
+                              checked={inCircle}
+                              onChange={() => {
+                                const next = inCircle
+                                  ? circle.memberIds.filter((id) => id !== user.id)
+                                  : [...circle.memberIds, user.id];
+                                onUpdateCircle(
+                                  circle.id,
+                                  next.filter((id) => id !== currentUser.id),
+                                );
+                              }}
+                            />
+                            <span>{user.fullName}</span>
+                          </label>
+                        );
+                      })}
+                    </div>
+                  )}
+                </article>
+              ))
+            )}
+          </>
+        ) : tab === "add" ? (
           <>
             <label className="search-field add-search">
               <span className="sr-only">Search users</span>

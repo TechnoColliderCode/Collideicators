@@ -4,9 +4,10 @@ interface StreamVideoProps {
   stream: MediaStream | null;
   className?: string;
   label: string;
+  muted?: boolean;
 }
 
-export function StreamVideo({ stream, className, label }: StreamVideoProps) {
+export function StreamVideo({ stream, className, label, muted = true }: StreamVideoProps) {
   const ref = useRef<HTMLVideoElement | null>(null);
 
   useEffect(() => {
@@ -26,8 +27,30 @@ export function StreamVideo({ stream, className, label }: StreamVideoProps) {
       className={className}
       aria-label={label}
       autoPlay
-      muted
+      muted={muted}
       playsInline
     />
   );
+}
+
+/** Plays the audio of a remote peer when their video is not shown. */
+export function RemoteAudio({ stream }: { stream: MediaStream | null }) {
+  const ref = useRef<HTMLAudioElement | null>(null);
+
+  useEffect(() => {
+    const audio = ref.current;
+    if (!audio) {
+      return;
+    }
+    audio.srcObject = stream;
+    if (stream) {
+      void audio.play().catch(() => undefined);
+    }
+  }, [stream]);
+
+  if (!stream) {
+    return null;
+  }
+
+  return <audio ref={ref} autoPlay playsInline />;
 }

@@ -82,6 +82,16 @@ Borrowed from the apps this project mashes together:
 ### Presence
 - Change your own status (online, idle, do not disturb, invisible) from the account menu.
 
+### Google+
+- Circles: friends lists (like "School" or "Work") in the Friends view, with a pick-a-circle shortcut in the New conversation dialog.
+- Explore hub (compass button in the server bar): a feed of posts with text, image links and links, sorted into Collections (topics).
+- +1 and comments on posts, and Reshare to share a post again with your own note (the original stays quoted inside it).
+- Communities: anyone can start one, anyone can join, and posts inside a community are visible to its members only. Discover lists all communities.
+- Photos tab: a grid of every image post (photo albums by collection).
+- Events: Yes / No / Maybe RSVP on meetings, RSVP counts, and a "Meeting starts soon" notification in the last 30 minutes before a meeting.
+- Hangouts: the "Add people" button in a chat or meeting call adds more people (up to 30) and invites them to the call.
+- Mute: bell button in a chat header, mute on a conversation in the sidebar, or mute a collection in Explore. Muted chats show no unread badge and muted collections are hidden from the feed and photos.
+
 ## Calls and media
 
 - Microphone, camera, and screen capture use real browser APIs (`getUserMedia` / `getDisplayMedia`), so permission prompts appear when you join a voice room, start a call, or turn the camera on.
@@ -89,7 +99,10 @@ Borrowed from the apps this project mashes together:
 - Mute, camera, and screen-share buttons toggle the actual media tracks, and the self view and present tiles render the live streams.
 - All tracks (mic, camera, screen) are stopped when you leave a call, leave voice, log out, or reset local data, so the camera light goes off.
 - Voice room presence (who is in which room, mute and deafen state) is shared between users through the backend.
-- Remote audio and video streams between two devices are not connected yet. Calls still capture and show your own media locally. The WebSocket gateway is ready for WebRTC signaling; see [docs/BACKEND.md](docs/BACKEND.md#roadmap).
+- Calls are real between two or more devices: audio and video flow peer-to-peer with WebRTC, and the backend WebSocket carries the call signaling. This covers server voice rooms, private and group chat calls, and scheduled meetings.
+- Remote video shows when a peer turns the camera on or shares their screen; remote audio plays when their video is off. Mute, camera and screen share state is shown on each participant.
+- In a chat or meeting, other people see an incoming call banner with Join and Dismiss.
+- For calls between users behind strict NATs or firewalls, add a TURN relay. Set `TURN_URLS` and `TURN_SECRET` on the server (see `.env.example` and `docs/BACKEND.md`). The server makes a short-lived TURN password for each user, so the secret never reaches the browser. A ready coturn config and a Docker Compose file are in `deploy/coturn/`.
 
 ## Authentication
 

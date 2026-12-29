@@ -1,5 +1,7 @@
 import {
   AtSign,
+  Bell,
+  BellOff,
   MessageCircle,
   MoreVertical,
   Paperclip,
@@ -41,6 +43,8 @@ interface MessageAreaProps {
   onStartVideoCall: () => void;
   membersOpen?: boolean;
   onToggleMembers?: () => void;
+  muted?: boolean;
+  onToggleMute?: () => void;
 }
 
 export function MessageArea({
@@ -63,6 +67,8 @@ export function MessageArea({
   onStartVideoCall,
   membersOpen,
   onToggleMembers,
+  muted,
+  onToggleMute,
 }: MessageAreaProps) {
   const [text, setText] = useState("");
   const [showEmoji, setShowEmoji] = useState(false);
@@ -234,6 +240,17 @@ export function MessageArea({
                 onClick={onToggleMembers}
               >
                 <Users aria-hidden="true" size={17} />
+              </button>
+            )}
+            {onToggleMute && (
+              <button
+                type="button"
+                className={`icon-button ${muted ? "active-tool" : ""}`}
+                aria-label={muted ? "Unmute this chat" : "Mute this chat"}
+                aria-pressed={Boolean(muted)}
+                onClick={onToggleMute}
+              >
+                {muted ? <BellOff aria-hidden="true" size={17} /> : <Bell aria-hidden="true" size={17} />}
               </button>
             )}
             <button type="button" className="icon-button" aria-label="More chat actions">

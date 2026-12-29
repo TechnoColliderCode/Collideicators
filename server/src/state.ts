@@ -27,6 +27,50 @@ export interface VoiceSessionDTO {
   deafened: boolean;
 }
 
+export interface PostCommentDTO {
+  id: string;
+  authorId: string;
+  authorName: string;
+  content: string;
+  createdAt: string;
+}
+
+export interface PostDTO {
+  id: string;
+  authorId: string;
+  authorName: string;
+  communityId: string | null;
+  communityName: string | null;
+  collection: string;
+  content: string;
+  imageUrl: string;
+  linkUrl: string;
+  reshareOf: { id: string; authorName: string; content: string; imageUrl: string; collection: string } | null;
+  likes: string[];
+  comments: PostCommentDTO[];
+  createdAt: string;
+}
+
+interface PostRow {
+  id: string;
+  author_id: string;
+  author_name: string;
+  community_id: string | null;
+  community_name: string | null;
+  collection: string;
+  content: string;
+  image_url: string;
+  link_url: string;
+  reshared_from: string | null;
+  created_at: string;
+  reshare_author: string | null;
+  reshare_content: string | null;
+  reshare_image: string | null;
+  reshare_collection: string | null;
+  reshare_community_id: string | null;
+  reshare_author_id: string | null;
+}
+
 interface MessageRow {
   id: string;
   channel_id: string | null;
@@ -144,6 +188,118 @@ export const listVoiceSessions = (): VoiceSessionDTO[] =>
     muted: Boolean(row.muted),
     deafened: Boolean(row.deafened),
   }));
+
+export const isCommunityMember = (communityId: string, userId: string): boolean =>
+  Boolean(
+    queryOne<{ ok: number }>(
+      "SELECT 1 AS ok FROM community_members WHERE community_id = ? AND user_id = ?",
+      [communityId, userId],
+    ),
+  );
+
+export const communityMemberIds = (communityId: string): string[] =>
+  query<{ user_id: string }>("SELECT user_id FROM community_members WHERE community_id = ?", [
+    communityId,
+  ]).map((row) => row.user_id);
+
+export const canSeeCommunityPost = (communityId: string, userId: string): boolean =>
+  isCommunityMember(communityId, userId) ||
+  Boolean(
+    queryOne<{ ok: number }>("SELECT 1 AS ok FROM communities WHERE id = ? AND owner_id = ?", [
+      communityId,
+      userId,
+    ]),
+  );
+
+const POST_SELECT = `
+  SELECT p.*, u.full_name AS author_name, c.name AS community_name,
+    ru.full_name AS reshare_author, r.content AS reshare_content, r.image_url AS reshare_image,
+    r.collection AS reshare_collection, r.community_id AS reshare_community_id,
+    r.author_id AS reshare_author_id
+  FROM posts p
+  JOIN users u ON u.id = p.author_id
+  LEFT JOIN communities c ON c.id = p.community_id
+  LEFT JOIN posts r ON r.id = p.reshared_from
+  LEFT JOIN users ru ON ru.id = r.author_id
+`;
+
+const mapPost = (row: PostRow, viewerId: string): PostDTO => {
+  const reshareVisible =
+    row.reshared_from &&
+    row.reshare_author !== null &&
+    row.reshare_content !== null &&
+    (!row.reshare_community_id ||
+      row.reshare_author_id === viewerId ||
+      canSeeCommunityPost(row.reshare_community_id, viewerId));
+  const comments = query<{ id: string; author_id: string; author_name: string; content: string; created_at: string }>(
+    `SELECT pc.id, pc.author_id, u.full_name AS author_name, pc.content, pc.created_at
+     FROM post_comments pc JOIN users u ON u.id = pc.author_id
+     WHERE pc.post_id = ? ORDER BY pc.created_at ASC`,
+    [row.id],
+  ).map((comment) => ({
+    id: comment.id,
+    authorId: comment.author_id,
+    authorName: comment.author_name,
+    content: comment.content,
+    createdAt: comment.created_at,
+  }));
+  return {
+    id: row.id,
+    authorId: row.author_id,
+    authorName: row.author_name,
+    communityId: row.community_id,
+    communityName: row.community_name,
+    collection: row.collection,
+    content: row.content,
+    imageUrl: row.image_url,
+    linkUrl: row.link_url,
+    reshareOf: reshareVisible
+      ? {
+          id: row.reshared_from as string,
+          authorName: row.reshare_author as string,
+          content: row.reshare_content as string,
+          imageUrl: row.reshare_image ?? "",
+          collection: row.reshare_collection ?? "General",
+        }
+      : null,
+    likes: query<{ user_id: string }>(
+      "SELECT user_id FROM post_likes WHERE post_id = ? ORDER BY created_at ASC",
+      [row.id],
+    ).map((like) => like.user_id),
+    comments,
+    createdAt: row.created_at,
+  };
+};
+
+export const postVisibleTo = (postId: string, userId: string): boolean => {
+  const row = queryOne<{ id: string; author_id: string; community_id: string | null }>(
+    "SELECT id, author_id, community_id FROM posts WHERE id = ?",
+    [postId],
+  );
+  if (!row) {
+    return false;
+  }
+  if (row.community_id === null || row.author_id === userId) {
+    return true;
+  }
+  return canSeeCommunityPost(row.community_id, userId);
+};
+
+export const loadPost = (postId: string, viewerId: string): PostDTO | null => {
+  const row = queryOne<PostRow>(`${POST_SELECT} WHERE p.id = ?`, [postId]);
+  return row ? mapPost(row, viewerId) : null;
+};
+
+export const listVisiblePosts = (viewerId: string): PostDTO[] =>
+  query<PostRow>(
+    `${POST_SELECT}
+     WHERE p.community_id IS NULL
+        OR p.author_id = ?
+        OR p.community_id IN (SELECT community_id FROM community_members WHERE user_id = ?)
+        OR p.community_id IN (SELECT id FROM communities WHERE owner_id = ?)
+     ORDER BY p.created_at DESC`,
+    [viewerId, viewerId, viewerId],
+  ).map((row) => mapPost(row, viewerId));
 
 export const buildState = (userId: string) => {
   const users = query<{ id: string; full_name: string; email: string; status: string }>(
@@ -300,7 +456,38 @@ export const buildState = (userId: string) => {
       "SELECT user_id FROM meeting_participants WHERE meeting_id = ?",
       [row.id],
     ).map((item) => item.user_id),
+    rsvps: query<{ user_id: string; response: string }>(
+      "SELECT user_id, response FROM meeting_rsvps WHERE meeting_id = ? ORDER BY updated_at ASC",
+      [row.id],
+    ).map((item) => ({ userId: item.user_id, response: item.response })),
   }));
+
+  const circles = query<{ id: string; name: string }>(
+    "SELECT id, name FROM circles WHERE user_id = ? ORDER BY created_at ASC",
+    [userId],
+  ).map((row) => ({
+    id: row.id,
+    name: row.name,
+    memberIds: query<{ user_id: string }>("SELECT user_id FROM circle_members WHERE circle_id = ?", [
+      row.id,
+    ]).map((item) => item.user_id),
+  }));
+
+  const communities = query<{ id: string; name: string; description: string; owner_id: string }>(
+    "SELECT id, name, description, owner_id FROM communities ORDER BY created_at ASC",
+  ).map((row) => ({
+    id: row.id,
+    name: row.name,
+    description: row.description,
+    ownerId: row.owner_id,
+    memberIds: communityMemberIds(row.id),
+  }));
+
+  const posts = listVisiblePosts(userId);
+
+  const mutes = query<{ key: string }>("SELECT key FROM mutes WHERE user_id = ? ORDER BY created_at ASC", [
+    userId,
+  ]).map((row) => row.key);
 
   const lastRead: Record<string, string> = {};
   for (const row of query<{ key: string; at: string }>(
@@ -337,6 +524,10 @@ export const buildState = (userId: string) => {
     lastRead,
     voice,
     meetings,
+    circles,
+    communities,
+    posts,
+    mutes,
     typing: {} as Record<string, string>,
   };
 };

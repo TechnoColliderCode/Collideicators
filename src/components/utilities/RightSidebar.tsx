@@ -1,7 +1,7 @@
 import { Bell, Calendar, Plus, Video, X } from "lucide-react";
 import { useState } from "react";
 import type { FormEvent } from "react";
-import type { Meeting } from "../../types";
+import type { Meeting, MeetingRsvp } from "../../types";
 
 export interface NotificationItem {
   id: string;
@@ -13,11 +13,19 @@ interface RightSidebarProps {
   activeTab: "notifications" | "calendar" | null;
   notifications: NotificationItem[];
   meetings: Meeting[];
+  currentUserId: string;
   onChangeTab: (tab: "notifications" | "calendar" | null) => void;
   onCreateMeeting: (title: string, startsAt: string) => void;
   onJoinMeeting: (meeting: Meeting) => void;
   onDeleteMeeting: (meetingId: string) => void;
+  onRsvpMeeting: (meetingId: string, response: MeetingRsvp) => void;
 }
+
+const RSVP_OPTIONS: { value: MeetingRsvp; label: string }[] = [
+  { value: "yes", label: "Yes" },
+  { value: "no", label: "No" },
+  { value: "maybe", label: "Maybe" },
+];
 
 const toLocalInputValue = (date: Date) => {
   const pad = (value: number) => value.toString().padStart(2, "0");
@@ -36,10 +44,12 @@ export function RightSidebar({
   activeTab,
   notifications,
   meetings,
+  currentUserId,
   onChangeTab,
   onCreateMeeting,
   onJoinMeeting,
   onDeleteMeeting,
+  onRsvpMeeting,
 }: RightSidebarProps) {
   const [title, setTitle] = useState("");
   const [startsAt, setStartsAt] = useState(() => toLocalInputValue(new Date(Date.now() + 3600_000)));
@@ -124,11 +134,31 @@ export function RightSidebar({
             <p className="empty-note utility-list">No meetings scheduled.</p>
           ) : (
             <ul className="meeting-list">
-              {meetings.map((meeting) => (
+              {meetings.map((meeting) => {
+                const myRsvp = meeting.rsvps.find((item) => item.userId === currentUserId)?.response;
+                const count = (value: MeetingRsvp) =>
+                  meeting.rsvps.filter((item) => item.response === value).length;
+                return (
                 <li key={meeting.id} className="meeting-item">
                   <span className="meeting-copy">
                     <strong>{meeting.title}</strong>
                     <span>{meetingTime(meeting.startsAt)}</span>
+                    <span className="rsvp-counts">
+                      Yes {count("yes")} · Maybe {count("maybe")} · No {count("no")}
+                    </span>
+                  </span>
+                  <span className="rsvp-group" role="group" aria-label={`RSVP to ${meeting.title}`}>
+                    {RSVP_OPTIONS.map((option) => (
+                      <button
+                        key={option.value}
+                        type="button"
+                        className={`chip-button ${myRsvp === option.value ? "active" : ""}`}
+                        aria-pressed={myRsvp === option.value}
+                        onClick={() => onRsvpMeeting(meeting.id, option.value)}
+                      >
+                        {option.label}
+                      </button>
+                    ))}
                   </span>
                   <button type="button" className="meeting-join" onClick={() => onJoinMeeting(meeting)}>
                     <Video aria-hidden="true" size={14} />
@@ -143,7 +173,8 @@ export function RightSidebar({
                     <X aria-hidden="true" size={14} />
                   </button>
                 </li>
-              ))}
+                );
+              })}
             </ul>
           )}
         </div>

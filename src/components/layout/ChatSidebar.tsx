@@ -1,4 +1,6 @@
 import {
+  BellOff,
+  Compass,
   Headphones,
   Mic,
   MicOff,
@@ -28,6 +30,9 @@ interface ChatSidebarProps {
   voice: VoiceSession;
   voiceLabel: string | null;
   micLevel: number;
+  mutedKeys?: string[];
+  showExplore?: boolean;
+  onShowExplore?: () => void;
   onSearchChange: (value: string) => void;
   onSelectConversation: (conversationId: string) => void;
   onShowFriends: () => void;
@@ -54,6 +59,9 @@ export function ChatSidebar({
   voice,
   voiceLabel,
   micLevel,
+  mutedKeys = [],
+  showExplore,
+  onShowExplore,
   onSearchChange,
   onSelectConversation,
   onShowFriends,
@@ -83,15 +91,28 @@ export function ChatSidebar({
             </button>
           </div>
         ) : (
-          <button
-            type="button"
-            className={`wide-action ${showFriends ? "selected" : ""}`}
-            aria-pressed={showFriends}
-            onClick={onShowFriends}
-          >
-            <UserPlus aria-hidden="true" size={16} />
-            Friends
-          </button>
+          <>
+            <button
+              type="button"
+              className={`wide-action ${showFriends ? "selected" : ""}`}
+              aria-pressed={showFriends}
+              onClick={onShowFriends}
+            >
+              <UserPlus aria-hidden="true" size={16} />
+              Friends
+            </button>
+            {onShowExplore && (
+              <button
+                type="button"
+                className={`wide-action ${showExplore ? "selected" : ""}`}
+                aria-pressed={Boolean(showExplore)}
+                onClick={onShowExplore}
+              >
+                <Compass aria-hidden="true" size={16} />
+                Explore
+              </button>
+            )}
+          </>
         )}
         <label className="search-field">
           <span className="sr-only">Search {mode === "server" ? "channels" : "conversations"}</span>
@@ -119,6 +140,7 @@ export function ChatSidebar({
             activeId={activeId}
             currentUser={currentUser}
             unread={unread}
+            mutedKeys={mutedKeys}
             onSelectConversation={onSelectConversation}
             onNewChat={onNewChat}
           />
@@ -248,6 +270,7 @@ function ConversationList({
   activeId,
   currentUser,
   unread,
+  mutedKeys,
   onSelectConversation,
   onNewChat,
 }: {
@@ -255,6 +278,7 @@ function ConversationList({
   activeId: string | null;
   currentUser: User;
   unread: Record<string, { count: number; mentions: number }>;
+  mutedKeys: string[];
   onSelectConversation: (conversationId: string) => void;
   onNewChat: () => void;
 }) {
@@ -291,12 +315,13 @@ function ConversationList({
         conversations.map((conversation) => {
           const name = getConversationName(conversation, currentUser.id);
           const summary = unread[conversation.id] ?? { count: 0, mentions: 0 };
+          const muted = mutedKeys.includes(`conversation:${conversation.id}`);
           return (
             <button
               {...getItemProps(conversation.id)}
               key={conversation.id}
               type="button"
-              className={`conversation-item ${activeId === conversation.id ? "selected" : ""}`}
+              className={`conversation-item ${activeId === conversation.id ? "selected" : ""} ${muted ? "muted" : ""}`}
               aria-current={activeId === conversation.id ? "page" : undefined}
               aria-describedby="conversations-help"
               onClick={() => onSelectConversation(conversation.id)}
@@ -309,7 +334,10 @@ function ConversationList({
                 )}
               </span>
               <span className="conversation-copy">
-                <span className="conversation-name">{name}</span>
+                <span className="conversation-name">
+                  {name}
+                  {muted && <BellOff aria-hidden="true" size={12} />}
+                </span>
                 <span className="conversation-preview">
                   {conversation.lastMessage || "No messages yet"}
                 </span>
