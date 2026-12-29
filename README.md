@@ -60,9 +60,9 @@ Borrowed from the apps this project mashes together:
 - Joining a voice room requests real microphone access; mute and deafen turn the live mic track off.
 
 ### Google Meet
-- Server voice rooms use a Google Meet style stage: participants in a tile grid, working mic/camera/screen-share/hand-raise controls, call timer, and a copyable meeting code.
+- Server voice rooms use a Google Meet style stage: participants in a tile grid, working mic/camera/screen-share/hand-raise controls, call timer, and a copyable meeting code. Person tiles match ColliderTalk: a 80px round avatar with a state ring (teal when speaking, red when muted, dark grey otherwise), the name in teal with "(you)" for yourself, a Speaking/Muted/Online line, the activity as an italic status message, a yellow status mode, and a mute icon.
 - The controls drive real browser media: your camera stream shows in your tile, a shared screen streams live into the presenting tile, and your tile gets a green speaking ring while the mic hears you.
-- Server voice rooms open in a three panel layout: channels on the left, people in the meet in the middle, and chat on the right.
+- Server pages use a ColliderTalk style three panel layout: channels on the left (with the people in each channel under it), the Google Meet stage in the middle (or a Join call lobby when you are not in the room), and a tabbed panel on the right with Chat, Files, Logs and Active people. Files lists the files shared in the open channel. Logs keeps a session event log with Clear and Save log. Active people shows online members, their status or activity, and who is in voice. The calendar and notifications rail shows only outside servers.
 
 ### Skype
 - Private and group chat calls use a Skype style call view with a main stage, self view corner, quality bars, round controls, and screen sharing.

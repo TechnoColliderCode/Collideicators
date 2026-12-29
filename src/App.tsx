@@ -5,8 +5,10 @@ import { SkypeCallPanel } from "./components/calls/SkypeCallPanel";
 import { MessageArea } from "./components/chat/MessageArea";
 import { FriendsView } from "./components/friends/FriendsView";
 import { ChatSidebar } from "./components/layout/ChatSidebar";
-import { MembersPanel } from "./components/layout/MembersPanel";
 import { ServerBar } from "./components/layout/ServerBar";
+import { MeetLobby } from "./components/server/MeetLobby";
+import { ServerRightPanel } from "./components/server/ServerRightPanel";
+import type { ServerTab } from "./components/server/ServerRightPanel";
 import { ExploreView } from "./components/explore/ExploreView";
 import { AddPeopleModal } from "./components/modals/AddPeopleModal";
 import { CreateChannelModal } from "./components/modals/CreateChannelModal";
@@ -16,6 +18,7 @@ import { JoinServerModal } from "./components/modals/JoinServerModal";
 import { NewChatModal } from "./components/modals/NewChatModal";
 import { RightSidebar } from "./components/utilities/RightSidebar";
 import type { NotificationItem } from "./components/utilities/RightSidebar";
+import { activityLog } from "./data/activityLog";
 import { localStore, replyPayload } from "./data/localStore";
 import type { AuthResult } from "./data/localStore";
 import { mediaStore } from "./data/media";
@@ -45,7 +48,7 @@ function App() {
   const [showExplore, setShowExplore] = useState(false);
   const [showAddPeople, setShowAddPeople] = useState(false);
   const [showCreateChannel, setShowCreateChannel] = useState(false);
-  const [showMembers, setShowMembers] = useState(false);
+  const [serverTab, setServerTab] = useState<ServerTab>("chat");
   const [rightTab, setRightTab] = useState<"notifications" | "calendar" | null>(null);
   const [call, setCall] = useState<ActiveCall | null>(null);
   const [replyTarget, setReplyTarget] = useState<Message | null>(null);
@@ -270,7 +273,6 @@ function App() {
     }
     setCall(null);
     setReplyTarget(null);
-    setShowMembers(false);
   };
 
   const selectServer = (serverId: string) => {
@@ -280,6 +282,7 @@ function App() {
     clearCallContext();
     setActiveServerId(serverId);
     setActiveConversationId(null);
+    setServerTab("chat");
 
     const connectedChannel = snapshot.voice.channelId;
     if (connectedChannel && serverChannels.some((channel) => channel.id === connectedChannel)) {
@@ -345,7 +348,19 @@ function App() {
       setActiveServerId(channel.serverId);
       setActiveChannelId(channel.id);
       setActiveConversationId(null);
+      activityLog.add(`You joined the voice channel ${channel.name}.`, "voice");
     }
+  };
+
+  const leaveVoiceRoom = () => {
+    const leftChannel = snapshot.channels.find((channel) => channel.id === snapshot.voice.channelId);
+    callStore.leave();
+    localStore.leaveVoice();
+    mediaStore.releaseAll();
+    if (leftChannel) {
+      activityLog.add(`You left the voice channel ${leftChannel.name}.`, "voice");
+    }
+    setAnnouncement("Left the voice room.");
   };
 
   const sendMessage = async (content: string, fileUrl = "", reply: Message | null = null) => {
@@ -364,6 +379,9 @@ function App() {
       );
       setReplyTarget(null);
       setAnnouncement(`Sent message: ${message.content}`);
+      if (fileUrl) {
+        activityLog.add(`You shared a file in ${chatTitle ?? "the chat"}.`, "file");
+      }
     } catch (error) {
       setAnnouncement(error instanceof Error ? error.message : "Could not send the message.");
     }
@@ -384,6 +402,7 @@ function App() {
       );
       setReplyTarget(null);
       setAnnouncement("Sent a voice message.");
+      activityLog.add(`You sent a voice message in ${chatTitle ?? "the chat"}.`, "message");
     } catch (error) {
       setAnnouncement(error instanceof Error ? error.message : "Could not send the voice message.");
     }
@@ -395,6 +414,7 @@ function App() {
     }
     const channel = await localStore.createChannel(activeServer.id, name, maxParticipants);
     setAnnouncement(`Created channel ${channel.name}.`);
+    activityLog.add(`You created the voice channel ${channel.name}.`, "info");
     setActiveChannelId(channel.id);
   };
 
@@ -436,8 +456,10 @@ function App() {
       setActiveServerId(server.id);
       setActiveChannelId(newChannels[0]?.id ?? null);
       setActiveConversationId(null);
+      setServerTab("chat");
       clearCallContext();
       setAnnouncement(`Created server ${server.name}.`);
+      activityLog.add(`You created the server ${server.name}.`, "info");
     } catch (error) {
       setAnnouncement(error instanceof Error ? error.message : "Could not create the server.");
     }
@@ -562,6 +584,7 @@ function App() {
       );
     void localStore.createMeeting(currentUser, title, startsAt, participantIds);
     setAnnouncement(`Meeting scheduled: ${title}.`);
+    activityLog.add(`You scheduled the meeting ${title}.`, "info");
   };
 
   const setPresence = (status: PresenceStatus) => {
@@ -609,7 +632,6 @@ function App() {
     setActiveChannelId(null);
     setActiveConversationId(null);
     setShowFriends(false);
-    setShowMembers(false);
     setCall(null);
     setReplyTarget(null);
     setAnnouncement(state.currentUserId ? "Local data reset." : "Local data cleared.");
@@ -627,10 +649,10 @@ function App() {
       getConversationsForUser(state.conversations, result.userId)[0]?.id ?? null,
     );
     setShowFriends(false);
-    setShowMembers(false);
     setCall(null);
     setReplyTarget(null);
     setSearchQuery("");
+    setServerTab("chat");
     setAnnouncement("Logged in.");
     return result;
   };
@@ -685,7 +707,18 @@ function App() {
     );
   }
 
-  const showMembersPanel = showMembers && Boolean(activeServer) && !call && !inVoiceRoom;
+  const serverView = Boolean(activeServer) && !showFriends && !showExplore && !call;
+  const channelVoiceUsers = activeChannel
+    ? snapshot.voiceSessions
+        .filter((session) => session.channelId === activeChannel.id)
+        .map((session) => snapshot.users.find((user) => user.id === session.userId))
+        .filter((user): user is User => Boolean(user))
+    : [];
+  const channelFiles = messages.filter((message) => Boolean(message.fileUrl) && !message.unsent);
+  const channelNames: Record<string, string> = {};
+  for (const channel of channels) {
+    channelNames[channel.id] = channel.name;
+  }
   const mutedActiveTarget = activeTargetKey ? snapshot.mutes.includes(activeTargetKey) : false;
   const parsedCallRoom = call ? parseCallRoomKey(call.room) : null;
   const callParticipants: User[] = call
@@ -809,6 +842,8 @@ function App() {
           showFriends={showFriends}
           unread={unread}
           voice={snapshot.voice}
+          voiceSessions={snapshot.voiceSessions}
+          users={snapshot.users}
           voiceLabel={voiceLabel}
           mutedKeys={snapshot.mutes}
           showExplore={showExplore}
@@ -834,12 +869,7 @@ function App() {
           onActivityChange={setActivity}
           onLogout={handleLogout}
           onJoinVoice={joinVoice}
-          onLeaveVoice={() => {
-            callStore.leave();
-            localStore.leaveVoice();
-            mediaStore.releaseAll();
-            setAnnouncement("Left the voice room.");
-          }}
+          onLeaveVoice={leaveVoiceRoom}
           onToggleMute={toggleVoiceMute}
           onToggleDeafen={toggleVoiceDeafen}
         />
@@ -851,7 +881,40 @@ function App() {
           tabIndex={-1}
           aria-describedby="keyboard-shortcuts"
         >
-          {call ? (
+          {serverView && activeServer ? (
+            inVoiceRoom && voiceChannel ? (
+              <CallPanel
+                title={`${activeServer.name} · ${voiceChannel.name}`}
+                participants={voiceUsers}
+                currentUserId={currentUser.id}
+                muted={!media.micEnabled}
+                cameraOn={media.cameraEnabled}
+                sharing={media.screen === "live"}
+                speaking={media.speaking}
+                mediaError={media.error ?? callState.error}
+                cameraStream={mediaStore.getCameraStream()}
+                screenStream={mediaStore.getScreenStream()}
+                remotePeers={callState.peers}
+                voiceSessions={snapshot.voiceSessions}
+                onToggleMute={toggleVoiceMute}
+                onToggleCamera={toggleCamera}
+                onToggleScreen={toggleScreen}
+                onEnd={leaveVoiceRoom}
+              />
+            ) : (
+              <MeetLobby
+                serverName={activeServer.name}
+                channelName={activeChannel?.name ?? null}
+                maxParticipants={activeChannel?.maxParticipants ?? 0}
+                people={channelVoiceUsers}
+                onJoin={() => {
+                  if (activeChannel) {
+                    joinVoice(activeChannel.id);
+                  }
+                }}
+              />
+            )
+          ) : call ? (
           <SkypeCallPanel
               title={call.title}
               kind={call.kind}
@@ -923,67 +986,6 @@ function App() {
               onUpdateCircle={(circleId, memberIds) => localStore.updateCircle(circleId, { memberIds })}
               onDeleteCircle={(circleId) => localStore.deleteCircle(circleId)}
             />
-          ) : inVoiceRoom && activeServer && voiceChannel ? (
-            <div className="voice-room-layout">
-              <section className="voice-room-stage" aria-label={`${activeServer.name} voice room`}>
-                <CallPanel
-                  title={`${activeServer.name} · ${voiceChannel.name}`}
-                  kind="video"
-                  participants={voiceUsers}
-                  currentUserId={currentUser.id}
-                  muted={!media.micEnabled}
-                  cameraOn={media.cameraEnabled}
-                  sharing={media.screen === "live"}
-                  speaking={media.speaking}
-                  mediaError={media.error ?? callState.error}
-                  cameraStream={mediaStore.getCameraStream()}
-                  screenStream={mediaStore.getScreenStream()}
-                  remotePeers={callState.peers}
-                  onToggleMute={toggleVoiceMute}
-                  onToggleCamera={toggleCamera}
-                  onToggleScreen={toggleScreen}
-                  onEnd={() => {
-                    callStore.leave();
-                    localStore.leaveVoice();
-                    mediaStore.releaseAll();
-                    setAnnouncement("Left the voice room.");
-                  }}
-                />
-              </section>
-              <aside className="voice-room-chat" aria-label="Voice room chat">
-                <MessageArea
-                  messages={messages}
-                  currentUserId={currentUser.id}
-                  chatTitle={chatTitle}
-                  chatSubtitle={chatSubtitle}
-                  participants={participants}
-                  replyTo={replyTarget}
-                  typingUserName={typingUserName}
-                  showStatus={activeConversation?.type === "direct"}
-                  onSendMessage={sendMessage}
-                  onCancelReply={() => setReplyTarget(null)}
-                  onReply={setReplyTarget}
-                  onReact={(messageId, emoji) =>
-                    localStore.toggleReaction(messageId, currentUser.id, emoji)
-                  }
-                  onTogglePin={(messageId) => localStore.togglePin(messageId)}
-                  onEdit={(messageId, content) =>
-                    localStore.editMessage(messageId, currentUser, content)
-                  }
-                  onDelete={(messageId) => localStore.unsendMessage(messageId, currentUser)}
-                  onStartVoiceCall={() => startChatCall("voice")}
-                  onStartVideoCall={() => startChatCall("video")}
-                  muted={mutedActiveTarget}
-                  onToggleMute={() => {
-                    if (activeTargetKey) {
-                      localStore.toggleMute(activeTargetKey);
-                    }
-                  }}
-                  onUploadVoice={(blob, mime) => localStore.uploadVoice(blob, mime)}
-                  onSendVoice={(fileUrl, reply) => void sendVoiceMessage(fileUrl, reply)}
-                />
-              </aside>
-            </div>
           ) : (
             <MessageArea
               messages={messages}
@@ -1007,8 +1009,6 @@ function App() {
               onDelete={(messageId) => localStore.unsendMessage(messageId, currentUser)}
               onStartVoiceCall={() => startChatCall("voice")}
               onStartVideoCall={() => startChatCall("video")}
-              membersOpen={showMembers}
-              onToggleMembers={() => setShowMembers((open) => !open)}
               muted={mutedActiveTarget}
               onToggleMute={() => {
                 if (activeTargetKey) {
@@ -1019,29 +1019,67 @@ function App() {
               onSendVoice={(fileUrl, reply) => void sendVoiceMessage(fileUrl, reply)}
             />
           )}
-
-          {showMembersPanel && activeServer && (
-            <MembersPanel
-              serverName={activeServer.name}
-              members={snapshot.users.filter((user) => activeServer.memberIds.includes(user.id))}
-              ownerId={activeServer.ownerId}
-              voiceParticipantIds={snapshot.voice.participantIds}
-              onClose={() => setShowMembers(false)}
-            />
-          )}
         </main>
 
-        <RightSidebar
-          activeTab={rightTab}
-          notifications={notifications}
-          meetings={snapshot.meetings}
-          currentUserId={currentUser.id}
-          onChangeTab={setRightTab}
-          onCreateMeeting={createMeeting}
-          onJoinMeeting={(meeting) => joinMeeting(meeting)}
-          onDeleteMeeting={(meetingId) => localStore.deleteMeeting(meetingId)}
-          onRsvpMeeting={(meetingId, response) => localStore.setMeetingRsvp(meetingId, response)}
-        />
+        {serverView && activeServer ? (
+          <ServerRightPanel
+            activeTab={serverTab}
+            onChangeTab={setServerTab}
+            serverName={activeServer.name}
+            channelName={activeChannel?.name ?? null}
+            chat={
+              <MessageArea
+                messages={messages}
+                currentUserId={currentUser.id}
+                chatTitle={chatTitle}
+                chatSubtitle={chatSubtitle}
+                participants={participants}
+                replyTo={replyTarget}
+                typingUserName={typingUserName}
+                showStatus={false}
+                onSendMessage={sendMessage}
+                onCancelReply={() => setReplyTarget(null)}
+                onReply={setReplyTarget}
+                onReact={(messageId, emoji) =>
+                  localStore.toggleReaction(messageId, currentUser.id, emoji)
+                }
+                onTogglePin={(messageId) => localStore.togglePin(messageId)}
+                onEdit={(messageId, content) =>
+                  localStore.editMessage(messageId, currentUser, content)
+                }
+                onDelete={(messageId) => localStore.unsendMessage(messageId, currentUser)}
+                onStartVoiceCall={() => startChatCall("voice")}
+                onStartVideoCall={() => startChatCall("video")}
+                muted={mutedActiveTarget}
+                onToggleMute={() => {
+                  if (activeTargetKey) {
+                    localStore.toggleMute(activeTargetKey);
+                  }
+                }}
+                onUploadVoice={(blob, mime) => localStore.uploadVoice(blob, mime)}
+                onSendVoice={(fileUrl, reply) => void sendVoiceMessage(fileUrl, reply)}
+              />
+            }
+            files={channelFiles}
+            members={participants}
+            ownerId={activeServer.ownerId}
+            currentUserId={currentUser.id}
+            voiceSessions={snapshot.voiceSessions}
+            channelNames={channelNames}
+          />
+        ) : (
+          <RightSidebar
+            activeTab={rightTab}
+            notifications={notifications}
+            meetings={snapshot.meetings}
+            currentUserId={currentUser.id}
+            onChangeTab={setRightTab}
+            onCreateMeeting={createMeeting}
+            onJoinMeeting={(meeting) => joinMeeting(meeting)}
+            onDeleteMeeting={(meetingId) => localStore.deleteMeeting(meetingId)}
+            onRsvpMeeting={(meetingId, response) => localStore.setMeetingRsvp(meetingId, response)}
+          />
+        )}
       </div>
 
       <footer className="app-footer">

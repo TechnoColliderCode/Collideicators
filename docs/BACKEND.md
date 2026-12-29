@@ -145,7 +145,7 @@ Only data the user is allowed to see is included: servers they are a member of, 
 | PATCH | `/api/meetings/:id/rsvp` | `{ response }` | `yes`, `no` or `maybe`. Host and participants only. |
 | POST | `/api/calls/invite` | `{ room, userIds }` | Adds people to a `conversation:<id>` call chat (any member) or a `meeting:<id>` call (host only). Up to 30 people. Newcomers get an invite banner through call presence. |
 
-`GET /api/state` also returns `circles`, `communities`, `posts` (with `likes`, `comments` and `reshareOf`), `mutes`, and `rsvps` on each meeting. Posts in a community are only returned to its members, its owner and the post author.
+`GET /api/state` also returns `circles`, `communities`, `posts` (with `likes`, `comments` and `reshareOf`), `mutes`, `voiceSessions` (every voice session: `userId`, `channelId`, `muted`, `deafened`), and `rsvps` on each meeting. Posts in a community are only returned to its members, its owner and the post author.
 
 ## WebSocket gateway
 

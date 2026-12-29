@@ -524,6 +524,7 @@ export const buildState = (userId: string) => {
     friends,
     lastRead,
     voice,
+    voiceSessions: listVoiceSessions(),
     meetings,
     circles,
     communities,

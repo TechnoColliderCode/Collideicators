@@ -13,6 +13,7 @@ import type {
   User,
   VoiceSession,
 } from "../types";
+import { activityLog } from "./activityLog";
 
 export interface NewPostInput {
   content: string;
@@ -101,6 +102,7 @@ const emptyState = (hydrated: boolean): StoreState => ({
   friends: [],
   lastRead: {},
   voice: emptyVoice(),
+  voiceSessions: [],
   meetings: [],
   circles: [],
   communities: [],
@@ -374,6 +376,17 @@ const handleEvent = (event: WireEvent) => {
         next = upsertConversationIn(next, event.conversation);
       }
       setState(next);
+      if (event.message.senderId !== state.currentUserId) {
+        const channel = event.message.channelId
+          ? state.channels.find((item) => item.id === event.message.channelId)
+          : null;
+        const where = channel ? `#${channel.name}` : event.message.conversationId ? "a direct message" : "the chat";
+        const isFile = event.message.type !== "text";
+        activityLog.add(
+          `${event.message.senderName} sent ${isFile ? "a file" : "a message"} in ${where}.`,
+          isFile ? "file" : "message",
+        );
+      }
       return;
     }
     case "channel": {
@@ -397,7 +410,23 @@ const handleEvent = (event: WireEvent) => {
       return;
     }
     case "voice": {
-      setState({ ...state, voice: applyVoiceSessions(event.sessions) });
+      const nextVoice = applyVoiceSessions(event.sessions);
+      const previous = state.voice;
+      if (previous.channelId && previous.channelId === nextVoice.channelId) {
+        const nameOf = (id: string) =>
+          state.users.find((user) => user.id === id)?.fullName ?? "Someone";
+        for (const id of nextVoice.participantIds) {
+          if (id !== state.currentUserId && !previous.participantIds.includes(id)) {
+            activityLog.add(`${nameOf(id)} joined the call.`, "voice");
+          }
+        }
+        for (const id of previous.participantIds) {
+          if (id !== state.currentUserId && !nextVoice.participantIds.includes(id)) {
+            activityLog.add(`${nameOf(id)} left the call.`, "voice");
+          }
+        }
+      }
+      setState({ ...state, voice: nextVoice, voiceSessions: event.sessions });
       return;
     }
     case "call:presence": {
@@ -709,6 +738,12 @@ export const localStore = {
           ? state.voice.participantIds
           : [...state.voice.participantIds, userId]
         : [userId];
+    const voiceSessions = [
+      ...state.voiceSessions.filter(
+        (session) => session.channelId === channelId && session.userId !== userId,
+      ),
+      { userId, channelId, muted: false, deafened: false },
+    ];
     setState({
       ...state,
       voice: {
@@ -718,12 +753,19 @@ export const localStore = {
         muted: mine === channelId ? state.voice.muted : false,
         deafened: mine === channelId ? state.voice.deafened : false,
       },
+      voiceSessions,
     });
     runQuietly(api("/api/voice/join", { method: "POST", body: { channelId } }));
   },
 
   leaveVoice() {
-    setState({ ...state, voice: emptyVoice() });
+    setState({
+      ...state,
+      voice: emptyVoice(),
+      voiceSessions: state.voiceSessions.filter(
+        (session) => session.userId !== state.currentUserId,
+      ),
+    });
     runQuietly(api("/api/voice/leave", { method: "POST" }));
   },
 

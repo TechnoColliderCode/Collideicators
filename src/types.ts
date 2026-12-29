@@ -94,6 +94,14 @@ export interface VoiceSession {
   deafened: boolean;
 }
 
+/** One person in a voice channel on any server. */
+export interface VoiceRoomSession {
+  userId: string;
+  channelId: string;
+  muted: boolean;
+  deafened: boolean;
+}
+
 export type MeetingRsvp = "yes" | "no" | "maybe";
 
 export interface Meeting {
@@ -168,6 +176,8 @@ export interface AppState {
   friends: Friend[];
   lastRead: Record<string, string>;
   voice: VoiceSession;
+  /** Every voice channel session the user can see. */
+  voiceSessions: VoiceRoomSession[];
   meetings: Meeting[];
   circles: Circle[];
   communities: Community[];

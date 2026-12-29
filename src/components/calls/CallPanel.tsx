@@ -11,12 +11,11 @@ import {
 } from "lucide-react";
 import { useEffect, useState } from "react";
 import type { RemotePeer } from "../../data/rtc";
-import type { User } from "../../types";
+import type { User, VoiceRoomSession } from "../../types";
 import { RemoteAudio, StreamVideo } from "./StreamVideo";
 
 interface CallPanelProps {
   title: string;
-  kind: "voice" | "video";
   participants: User[];
   currentUserId: string;
   muted: boolean;
@@ -27,6 +26,7 @@ interface CallPanelProps {
   cameraStream: MediaStream | null;
   screenStream: MediaStream | null;
   remotePeers: RemotePeer[];
+  voiceSessions: VoiceRoomSession[];
   onToggleMute: () => void;
   onToggleCamera: () => void;
   onToggleScreen: () => void;
@@ -39,9 +39,188 @@ const formatDuration = (totalSeconds: number) => {
   return `${minutes}:${seconds}`;
 };
 
+/** Detects if a remote stream has sound, so their tile can show "Speaking" like ColliderTalk. */
+function useIsSpeaking(stream: MediaStream | null, enabled: boolean) {
+  const [speaking, setSpeaking] = useState(false);
+
+  useEffect(() => {
+    if (!stream || !enabled) {
+      setSpeaking(false);
+      return undefined;
+    }
+    const track = stream.getAudioTracks()[0];
+    if (!track || typeof AudioContext === "undefined") {
+      setSpeaking(false);
+      return undefined;
+    }
+
+    let context: AudioContext;
+    try {
+      context = new AudioContext();
+    } catch {
+      setSpeaking(false);
+      return undefined;
+    }
+
+    const analyser = context.createAnalyser();
+    analyser.fftSize = 512;
+    const source = context.createMediaStreamSource(new MediaStream([track]));
+    source.connect(analyser);
+    const data = new Uint8Array(analyser.fftSize);
+
+    let frame = 0;
+    let lastLoud = 0;
+    let loud = false;
+    const tick = () => {
+      analyser.getByteTimeDomainData(data);
+      let sum = 0;
+      for (let index = 0; index < data.length; index += 1) {
+        const value = (data[index] - 128) / 128;
+        sum += value * value;
+      }
+      const rms = Math.sqrt(sum / data.length);
+      const now = performance.now();
+      if (rms > 0.035) {
+        lastLoud = now;
+      }
+      const next = now - lastLoud < 350;
+      if (next !== loud) {
+        loud = next;
+        setSpeaking(next);
+      }
+      frame = requestAnimationFrame(tick);
+    };
+    frame = requestAnimationFrame(tick);
+
+    return () => {
+      cancelAnimationFrame(frame);
+      source.disconnect();
+      void context.close().catch(() => undefined);
+    };
+  }, [stream, enabled]);
+
+  return speaking;
+}
+
+interface PersonTileProps {
+  name: string;
+  isMe: boolean;
+  status: User["status"];
+  activity: string;
+  muted: boolean;
+  speaking: boolean;
+  videoStream: MediaStream | null;
+  videoMuted: boolean;
+  videoLabel: string;
+  audioStream?: MediaStream | null;
+  presenting?: boolean;
+  handRaised?: boolean;
+  badge?: string;
+}
+
+/**
+ * Person tile in the ColliderTalk style: round avatar with a state ring, name,
+ * "Speaking / Muted / Online" line, status message, mode and mute icon.
+ */
+function PersonTile({
+  name,
+  isMe,
+  status,
+  activity,
+  muted,
+  speaking,
+  videoStream,
+  videoMuted,
+  videoLabel,
+  audioStream,
+  presenting,
+  handRaised,
+  badge,
+}: PersonTileProps) {
+  const initial = name.charAt(0).toUpperCase() || "?";
+  const modeLabel = status === "idle" ? "Idle" : status === "dnd" ? "Do not disturb" : "";
+  const statusMessage = activity ? `Playing ${activity}` : "";
+  const nameText = `${name}${isMe ? " (you)" : ""}${badge ? ` (${badge})` : ""}`;
+  const stateClass = speaking ? "talking" : muted ? "muted" : "";
+
+  if (videoStream) {
+    return (
+      <div
+        className={`ct-tile ct-camera ${stateClass} ${presenting ? "presenting" : ""}`}
+        aria-label={`${nameText}, ${speaking ? "speaking" : muted ? "muted" : "online"}`}
+      >
+        {statusMessage && <div className="ct-marquee">{statusMessage}</div>}
+        <StreamVideo stream={videoStream} className="ct-video" label={videoLabel} muted={videoMuted} />
+        <div className={`ct-name ct-camera-name ${isMe ? "me" : ""}`}>
+          {nameText}
+          {handRaised && <Hand aria-hidden="true" size={13} className="hand-icon" />}
+        </div>
+      </div>
+    );
+  }
+
+  return (
+    <div
+      className={`ct-tile ${stateClass} ${presenting ? "presenting" : ""}`}
+      aria-label={`${nameText}, ${speaking ? "speaking" : muted ? "muted" : "online"}`}
+    >
+      {audioStream && <RemoteAudio stream={audioStream} />}
+      <div className={`ct-avatar ${stateClass}`} aria-hidden="true">
+        {initial}
+      </div>
+      <div className={`ct-name ${isMe ? "me" : ""}`}>
+        {nameText}
+        {handRaised && <Hand aria-hidden="true" size={13} className="hand-icon" />}
+      </div>
+      <div className={`ct-status ${stateClass}`}>
+        {speaking ? "Speaking" : muted ? "Muted" : "Online"}
+      </div>
+      {statusMessage && <div className="ct-message">{statusMessage}</div>}
+      {modeLabel && <div className="ct-mode">{modeLabel}</div>}
+      {muted && (
+        <div className="ct-mute-icon" aria-hidden="true">
+          <MicOff size={14} />
+        </div>
+      )}
+    </div>
+  );
+}
+
+function RemotePersonTile({
+  user,
+  peer,
+  voiceSessions,
+}: {
+  user: User;
+  peer: RemotePeer | undefined;
+  voiceSessions: VoiceRoomSession[];
+}) {
+  const stream = peer?.stream ?? null;
+  const session = voiceSessions.find((item) => item.userId === user.id);
+  const muted = Boolean(peer?.muted || session?.muted);
+  const speaking = useIsSpeaking(stream, Boolean(stream) && !muted);
+  const videoLive = Boolean(stream && (peer?.cameraOn || peer?.screenOn));
+
+  return (
+    <PersonTile
+      name={user.fullName}
+      isMe={false}
+      status={user.status}
+      activity={user.activity ?? ""}
+      muted={muted}
+      speaking={speaking}
+      videoStream={videoLive ? stream : null}
+      videoMuted={false}
+      videoLabel={`${user.fullName}'s ${peer?.screenOn ? "shared screen" : "camera"}`}
+      audioStream={stream}
+      badge={peer?.screenOn ? "presenting" : undefined}
+    />
+  );
+}
+
+/** Google Meet styled voice room stage with tiles and a bottom control bar. */
 export function CallPanel({
   title,
-  kind,
   participants,
   currentUserId,
   muted,
@@ -52,6 +231,7 @@ export function CallPanel({
   cameraStream,
   screenStream,
   remotePeers,
+  voiceSessions,
   onToggleMute,
   onToggleCamera,
   onToggleScreen,
@@ -84,90 +264,64 @@ export function CallPanel({
 
   return (
     <section className="call-panel meet-panel" aria-labelledby="call-heading">
-      <header className="chat-header">
-        <div className="chat-heading-group">
-          <div>
-            <h1 id="call-heading">{title}</h1>
-            <p>
-              {kind === "video" ? "Video call" : "Voice call"} · {others.length + 1} in call ·{" "}
-              {formatDuration(elapsed)}
-            </p>
-          </div>
+      <header className="meet-header">
+        <div className="meet-header-copy">
+          <h1 id="call-heading">{title}</h1>
+          <p>
+            {others.length + 1} in call · {formatDuration(elapsed)}
+          </p>
         </div>
-        <div className="toolbar" aria-label="Meeting link">
-          <button type="button" className="meet-link" onClick={copyLink}>
-            <Copy aria-hidden="true" size={14} />
-            {copied ? "Copied" : meetingCode}
-          </button>
-        </div>
+        <button
+          type="button"
+          className="meet-link"
+          onClick={copyLink}
+          aria-label={`Copy meeting link ${meetingCode}`}
+        >
+          <Copy aria-hidden="true" size={14} />
+          {copied ? "Copied" : meetingCode}
+        </button>
       </header>
 
       <div className="call-stage meet-grid" aria-label="Participants">
         {sharing && me && (
-          <div className="participant-tile presenting">
-            {screenStream ? (
-              <StreamVideo stream={screenStream} className="tile-video" label="Your shared screen" />
-            ) : (
-              <div className="screen-preview" aria-hidden="true">
-                <MonitorUp size={34} />
-              </div>
-            )}
-            <span className="tile-name">You are presenting</span>
-          </div>
+          <PersonTile
+            name={me.fullName}
+            isMe
+            status={me.status}
+            activity={me.activity ?? ""}
+            muted={muted}
+            speaking={speaking}
+            videoStream={screenStream}
+            videoMuted
+            videoLabel="Your shared screen"
+            presenting
+            badge="presenting"
+          />
         )}
-
-        {others.map((user) => {
-          const peer = remotePeers.find((item) => item.userId === user.id);
-          const videoLive = Boolean(peer?.stream && (peer.cameraOn || peer.screenOn));
-          return (
-            <div key={user.id} className={`participant-tile ${videoLive ? "has-video" : ""}`}>
-              {videoLive && peer?.stream ? (
-                <StreamVideo
-                  stream={peer.stream}
-                  className="tile-video"
-                  label={`${user.fullName}'s ${peer.screenOn ? "shared screen" : "camera"}`}
-                  muted={false}
-                />
-              ) : (
-                <>
-                  {peer?.stream && <RemoteAudio stream={peer.stream} />}
-                  <div className="avatar call-avatar" aria-hidden="true">
-                    {user.fullName.charAt(0).toUpperCase()}
-                  </div>
-                </>
-              )}
-              <span className="tile-name">
-                {user.fullName}
-                {peer?.screenOn && " (presenting)"}
-                {user.status === "offline" && " (offline)"}
-              </span>
-              <span className="tile-status" aria-hidden="true">
-                {peer?.muted ? <MicOff size={13} className="muted-icon" /> : <Mic size={13} />}
-              </span>
-            </div>
-          );
-        })}
 
         {me && (
-          <div
-            className={`participant-tile ${cameraLive ? "has-video" : "camera-off"} ${
-              speaking ? "speaking" : ""
-            }`}
-          >
-            {cameraLive ? (
-              <StreamVideo stream={cameraStream} className="tile-video" label="Your camera" />
-            ) : (
-              <div className="avatar call-avatar" aria-hidden="true">
-                {me.fullName.charAt(0).toUpperCase()}
-              </div>
-            )}
-            <span className="tile-name">You</span>
-            <span className="tile-status" aria-hidden="true">
-              {muted ? <MicOff size={13} className="muted-icon" /> : <Mic size={13} />}
-              {handRaised && <Hand size={13} className="hand-icon" />}
-            </span>
-          </div>
+          <PersonTile
+            name={me.fullName}
+            isMe
+            status={me.status}
+            activity={me.activity ?? ""}
+            muted={muted}
+            speaking={speaking}
+            videoStream={cameraLive ? cameraStream : null}
+            videoMuted
+            videoLabel="Your camera"
+            handRaised={handRaised}
+          />
         )}
+
+        {others.map((user) => (
+          <RemotePersonTile
+            key={user.id}
+            user={user}
+            peer={remotePeers.find((item) => item.userId === user.id)}
+            voiceSessions={voiceSessions}
+          />
+        ))}
       </div>
 
       {mediaError && (
@@ -178,42 +332,54 @@ export function CallPanel({
       )}
 
       <div className="call-controls" aria-label="Call controls">
-        <button
-          type="button"
-          className={`icon-button ${muted ? "danger" : ""}`}
-          aria-label={muted ? "Turn microphone on" : "Turn microphone off"}
-          aria-pressed={!muted}
-          onClick={onToggleMute}
-        >
-          {muted ? <MicOff aria-hidden="true" size={18} /> : <Mic aria-hidden="true" size={18} />}
-        </button>
-        <button
-          type="button"
-          className={`icon-button ${cameraOn ? "" : "danger"}`}
-          aria-label={cameraOn ? "Turn camera off" : "Turn camera on"}
-          aria-pressed={!cameraOn}
-          onClick={onToggleCamera}
-        >
-          {cameraOn ? <Video aria-hidden="true" size={18} /> : <VideoOff aria-hidden="true" size={18} />}
-        </button>
-        <button
-          type="button"
-          className={`icon-button ${sharing ? "active-tool" : ""}`}
-          aria-label={sharing ? "Stop sharing screen" : "Share screen"}
-          aria-pressed={sharing}
-          onClick={onToggleScreen}
-        >
-          <MonitorUp aria-hidden="true" size={18} />
-        </button>
-        <button
-          type="button"
-          className={`icon-button ${handRaised ? "active-tool" : ""}`}
-          aria-label={handRaised ? "Lower hand" : "Raise hand"}
-          aria-pressed={handRaised}
-          onClick={() => setHandRaised((value) => !value)}
-        >
-          <Hand aria-hidden="true" size={18} />
-        </button>
+        <div className="meet-control">
+          <button
+            type="button"
+            className={`meet-control-btn ${muted ? "danger" : ""}`}
+            aria-label={muted ? "Turn microphone on" : "Turn microphone off"}
+            aria-pressed={!muted}
+            onClick={onToggleMute}
+          >
+            {muted ? <MicOff aria-hidden="true" size={20} /> : <Mic aria-hidden="true" size={20} />}
+          </button>
+          <span aria-hidden="true">{muted ? "Unmute" : "Mute"}</span>
+        </div>
+        <div className="meet-control">
+          <button
+            type="button"
+            className={`meet-control-btn ${cameraOn ? "" : "danger"}`}
+            aria-label={cameraOn ? "Turn camera off" : "Turn camera on"}
+            aria-pressed={!cameraOn}
+            onClick={onToggleCamera}
+          >
+            {cameraOn ? <Video aria-hidden="true" size={20} /> : <VideoOff aria-hidden="true" size={20} />}
+          </button>
+          <span aria-hidden="true">{cameraOn ? "Camera" : "Camera off"}</span>
+        </div>
+        <div className="meet-control">
+          <button
+            type="button"
+            className={`meet-control-btn ${sharing ? "active-tool" : ""}`}
+            aria-label={sharing ? "Stop sharing screen" : "Share screen"}
+            aria-pressed={sharing}
+            onClick={onToggleScreen}
+          >
+            <MonitorUp aria-hidden="true" size={20} />
+          </button>
+          <span aria-hidden="true">{sharing ? "Stop" : "Present"}</span>
+        </div>
+        <div className="meet-control">
+          <button
+            type="button"
+            className={`meet-control-btn ${handRaised ? "active-tool" : ""}`}
+            aria-label={handRaised ? "Lower hand" : "Raise hand"}
+            aria-pressed={handRaised}
+            onClick={() => setHandRaised((value) => !value)}
+          >
+            <Hand aria-hidden="true" size={20} />
+          </button>
+          <span aria-hidden="true">{handRaised ? "Lower hand" : "Raise hand"}</span>
+        </div>
         <button type="button" className="end-call" onClick={onEnd}>
           <LogOut aria-hidden="true" size={18} />
           Leave call

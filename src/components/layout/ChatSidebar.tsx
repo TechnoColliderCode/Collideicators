@@ -12,7 +12,14 @@ import {
 } from "lucide-react";
 import { useMemo } from "react";
 import { useRovingFocus } from "../../hooks/useRovingFocus";
-import type { Channel, Conversation, PresenceStatus, User, VoiceSession } from "../../types";
+import type {
+  Channel,
+  Conversation,
+  PresenceStatus,
+  User,
+  VoiceRoomSession,
+  VoiceSession,
+} from "../../types";
 import { getConversationName } from "../../utils/conversation";
 import { relativeTime } from "../../utils/date";
 import { UserBar } from "./UserBar";
@@ -28,6 +35,8 @@ interface ChatSidebarProps {
   showFriends: boolean;
   unread: Record<string, { count: number; mentions: number }>;
   voice: VoiceSession;
+  voiceSessions: VoiceRoomSession[];
+  users: User[];
   voiceLabel: string | null;
   micLevel: number;
   mutedKeys?: string[];
@@ -59,6 +68,8 @@ export function ChatSidebar({
   showFriends,
   unread,
   voice,
+  voiceSessions,
+  users,
   voiceLabel,
   micLevel,
   mutedKeys = [],
@@ -147,6 +158,8 @@ export function ChatSidebar({
             activeId={activeId}
             unread={unread}
             voice={voice}
+            voiceSessions={voiceSessions}
+            users={users}
             onJoinVoice={onJoinVoice}
           />
         ) : (
@@ -228,12 +241,16 @@ function ChannelList({
   activeId,
   unread,
   voice,
+  voiceSessions,
+  users,
   onJoinVoice,
 }: {
   channels: Channel[];
   activeId: string | null;
   unread: Record<string, { count: number; mentions: number }>;
   voice: VoiceSession;
+  voiceSessions: VoiceRoomSession[];
+  users: User[];
   onJoinVoice: (channelId: string) => void;
 }) {
   const ids = useMemo(() => channels.map((channel) => channel.id), [channels]);
@@ -247,7 +264,7 @@ function ChannelList({
   return (
     <section aria-labelledby="channels-heading" data-focus-target="sidebar">
       <h3 id="channels-heading" className="section-label">
-        Voice channels
+        Channels
       </h3>
       <p id="channels-help" className="sr-only">
         Use Up and Down Arrow to move between channels. Press Enter to join the focused voice channel.
@@ -255,30 +272,50 @@ function ChannelList({
       {channels.map((channel) => {
         const summary = unread[channel.id] ?? { count: 0, mentions: 0 };
         const joined = voice.channelId === channel.id;
+        const people = voiceSessions
+          .filter((session) => session.channelId === channel.id)
+          .map((session) => ({ session, user: users.find((user) => user.id === session.userId) }))
+          .filter((item): item is { session: VoiceRoomSession; user: User } => Boolean(item.user));
         return (
-          <button
-            {...getItemProps(channel.id)}
-            key={channel.id}
-            type="button"
-            className={`list-item ${activeId === channel.id ? "selected" : ""} ${joined ? "in-voice" : ""}`}
-            aria-current={activeId === channel.id ? "page" : undefined}
-            aria-describedby="channels-help"
-            onClick={() => onJoinVoice(channel.id)}
-          >
-            <Headphones aria-hidden="true" size={16} />
-            <span>{channel.name}</span>
-            {joined ? (
-              <span className="meta voice-meta">Connected</span>
-            ) : summary.count > 0 ? (
-              <span className={`unread-badge ${summary.mentions > 0 ? "mention" : ""}`}>
-                {summary.mentions > 0 ? summary.mentions : summary.count}
-              </span>
-            ) : (
-              <span className="meta">
-                {channel.participantCount}/{channel.maxParticipants}
-              </span>
+          <div key={channel.id} className="channel-group">
+            <button
+              {...getItemProps(channel.id)}
+              type="button"
+              className={`list-item ${activeId === channel.id ? "selected" : ""} ${joined ? "in-voice" : ""}`}
+              aria-current={activeId === channel.id ? "page" : undefined}
+              aria-describedby="channels-help"
+              onClick={() => onJoinVoice(channel.id)}
+            >
+              <Headphones aria-hidden="true" size={16} />
+              <span>{channel.name}</span>
+              {joined ? (
+                <span className="meta voice-meta">Connected</span>
+              ) : summary.count > 0 ? (
+                <span className={`unread-badge ${summary.mentions > 0 ? "mention" : ""}`}>
+                  {summary.mentions > 0 ? summary.mentions : summary.count}
+                </span>
+              ) : (
+                <span className="meta">
+                  {channel.participantCount}/{channel.maxParticipants}
+                </span>
+              )}
+            </button>
+            {people.length > 0 && (
+              <ul className="channel-people" aria-label={`People in ${channel.name}`}>
+                {people.map(({ session, user }) => (
+                  <li key={session.userId}>
+                    <span className="avatar channel-people-avatar" aria-hidden="true">
+                      {user.fullName.charAt(0).toUpperCase()}
+                    </span>
+                    <span className="channel-people-name">{user.fullName}</span>
+                    {session.muted && (
+                      <MicOff aria-hidden="true" size={11} className="muted-icon" />
+                    )}
+                  </li>
+                ))}
+              </ul>
             )}
-          </button>
+          </div>
         );
       })}
     </section>

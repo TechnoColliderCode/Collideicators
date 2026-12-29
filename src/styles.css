@@ -1419,96 +1419,261 @@ a:focus-visible,
 
 /* ---- Google Meet styled server voice room ---- */
 
-.voice-room-layout {
-  flex: 1;
-  min-width: 0;
-  display: grid;
-  grid-template-columns: minmax(0, 1.35fr) minmax(16rem, 1fr);
-}
-
-.voice-room-stage {
-  min-width: 0;
-  display: flex;
-}
-
-.voice-room-stage .call-panel {
-  flex: 1;
-}
-
-.voice-room-chat {
-  min-width: 0;
-  display: flex;
-  border-left: 1px solid rgb(255 255 255 / 0.08);
-  background: #0f0f1e;
-}
-
-.voice-room-chat .message-panel {
-  flex: 1;
-}
-
 .meet-panel {
-  background: #0d0d1a;
+  background: #0d0d0d;
+  color: #e0e0e0;
+}
+
+.meet-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 1rem;
+  padding: 0.7rem 1rem;
+  border-bottom: 1px solid #2a2a2a;
+  background: #1a1a1a;
+}
+
+.meet-header-copy h1 {
+  margin: 0;
+  color: #e0e0e0;
+  font-size: 1rem;
+  font-weight: 600;
+}
+
+.meet-header-copy p {
+  margin: 0.15rem 0 0;
+  color: #888;
+  font-size: 0.75rem;
 }
 
 .meet-link {
   display: inline-flex;
   align-items: center;
   gap: 0.4rem;
-  padding: 0.4rem 0.6rem;
-  border-radius: 0.5rem;
-  background: rgb(255 255 255 / 0.08);
-  color: rgb(255 255 255 / 0.8);
+  padding: 0.4rem 0.7rem;
+  border-radius: 999px;
+  background: #252525;
+  color: #e0e0e0;
   font-size: 0.75rem;
+}
+
+.meet-link:hover {
+  background: #2f2f2f;
 }
 
 .meet-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(11rem, 1fr));
-  gap: 0.75rem;
-  align-content: center;
-  padding: 1rem;
+  place-items: stretch;
+  grid-template-columns: repeat(auto-fit, minmax(10rem, 1fr));
+  grid-auto-rows: minmax(140px, 1fr);
+  gap: 1rem;
+  align-content: stretch;
+  padding: 1.5rem;
   overflow-y: auto;
+  background: #0d0d0d;
 }
 
-.participant-tile {
+/* ColliderTalk style person tiles */
+
+.ct-tile {
   position: relative;
+  min-width: 0;
+  min-height: 140px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 0.5rem;
+  padding: 0.75rem;
+  border: 2px solid #2a2a2a;
+  border-radius: 12px;
+  background: #252525;
+  text-align: center;
+}
+
+.ct-tile.talking {
+  border-color: #00d4aa;
+}
+
+.ct-tile.muted {
+  border-color: #ea4335;
+}
+
+.ct-tile.presenting {
+  grid-column: 1 / -1;
+  min-height: 16rem;
+}
+
+.ct-tile.ct-camera {
+  justify-content: flex-start;
+  gap: 4px;
+  min-height: 12rem;
+  padding: 0.6rem 0.65rem 0.7rem;
+  background: #111214;
+}
+
+.ct-avatar {
+  width: 80px;
+  height: 80px;
+  flex: 0 0 auto;
   display: grid;
   place-items: center;
-  align-content: center;
-  gap: 0.5rem;
-  min-height: 10rem;
-  padding: 1rem;
-  border: 1px solid rgb(255 255 255 / 0.08);
-  border-radius: 0.75rem;
-  background: #16162c;
+  border: 3px solid #2a2a2a;
+  border-radius: 50%;
+  background: #1a1a1a;
+  color: #888;
+  font-size: 28px;
+  font-weight: 700;
 }
 
-.participant-tile .call-avatar {
-  width: 4.5rem;
-  height: 4.5rem;
-  font-size: 1.6rem;
+.ct-avatar.talking {
+  border-color: #00d4aa;
+  background: rgb(0 212 170 / 0.13);
+  color: #00d4aa;
 }
 
-.tile-name {
-  color: rgb(255 255 255 / 0.8);
-  font-size: 0.8rem;
+.ct-avatar.muted {
+  border-color: #ea4335;
+  background: rgb(234 67 53 / 0.13);
+  color: #ea4335;
 }
 
-.tile-status {
-  position: absolute;
-  top: 0.5rem;
-  right: 0.5rem;
-  display: flex;
-  gap: 0.35rem;
-  color: rgb(255 255 255 / 0.6);
+.ct-name {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.3rem;
+  max-width: 100%;
+  color: #e0e0e0;
+  font-size: 13px;
+  font-weight: 500;
+  overflow-wrap: anywhere;
+}
+
+.ct-name.me {
+  color: #00d4aa;
+}
+
+.ct-camera-name {
+  justify-content: center;
+  font-weight: 600;
+}
+
+.ct-status {
+  color: #888;
+  font-size: 11px;
+}
+
+.ct-status.talking {
+  color: #00d4aa;
+}
+
+.ct-status.muted {
+  color: #ea4335;
+}
+
+.ct-message {
+  color: #888;
+  font-size: 10px;
+  font-style: italic;
+  overflow-wrap: anywhere;
+}
+
+.ct-mode {
+  color: #fbbc04;
+  font-size: 10px;
+  font-weight: 700;
+}
+
+.ct-mute-icon {
+  display: grid;
+  place-items: center;
+  color: #e0e0e0;
+}
+
+.ct-video {
+  width: 100%;
+  flex: 1;
+  min-height: 8rem;
+  object-fit: cover;
+  border-radius: 0.4rem;
+  background: #000;
+}
+
+.ct-marquee {
+  width: 100%;
+  overflow: hidden;
+  color: #888;
+  font-size: 10px;
+  font-style: italic;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .muted-icon {
-  color: #f87171;
+  color: #f28b82;
 }
 
 .hand-icon {
-  color: #facc15;
+  color: #fdd663;
+}
+
+.call-controls {
+  align-items: flex-start;
+  gap: 0.8rem;
+  padding: 0.6rem 1rem 1.1rem;
+  border-top: 0;
+}
+
+.meet-control {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 0.3rem;
+  color: #9aa0a6;
+  font-size: 0.68rem;
+}
+
+.meet-control-btn {
+  width: 3rem;
+  height: 3rem;
+  display: grid;
+  place-items: center;
+  border-radius: 50%;
+  background: #3c4043;
+  color: #e8eaed;
+}
+
+.meet-control-btn:hover {
+  background: #4a4e52;
+}
+
+.meet-control-btn.danger {
+  background: #ea4335;
+  color: #fff;
+}
+
+.meet-control-btn.active-tool {
+  background: #8ab4f8;
+  color: #202124;
+}
+
+.end-call {
+  align-self: flex-start;
+  display: inline-flex;
+  align-items: center;
+  gap: 0.45rem;
+  height: 3rem;
+  margin-left: 0;
+  padding: 0 1.25rem;
+  border-radius: 1.5rem;
+  background: #ea4335;
+  color: #fff;
+  font-weight: 600;
+}
+
+.end-call:hover {
+  background: #d93025;
 }
 
 .camera-preview {
@@ -1904,17 +2069,9 @@ a:focus-visible,
 }
 
 @media (max-width: 1100px) {
-  .voice-room-layout {
-    grid-template-columns: 1fr;
-  }
-
-  .voice-room-chat {
-    border-top: 1px solid rgb(255 255 255 / 0.08);
-    border-left: 0;
-  }
-
-  .voice-room-stage .call-panel {
-    min-height: 22rem;
+  .server-right {
+    width: min(19rem, 38vw);
+    min-width: 16rem;
   }
 }
 
@@ -3036,4 +3193,412 @@ a:focus-visible,
   .recording-dot {
     animation: none;
   }
+}
+
+/* ---- ColliderTalk style three panel server layout ---- */
+
+.channel-group {
+  display: block;
+}
+
+.channel-people {
+  display: flex;
+  flex-direction: column;
+  gap: 0.1rem;
+  margin: 0 0 0.3rem;
+  padding: 0 0.4rem 0 2.2rem;
+  list-style: none;
+}
+
+.channel-people li {
+  display: flex;
+  align-items: center;
+  gap: 0.35rem;
+  min-width: 0;
+  color: rgb(255 255 255 / 0.58);
+  font-size: 0.73rem;
+}
+
+.channel-people-avatar {
+  width: 1.15rem;
+  height: 1.15rem;
+  flex: 0 0 auto;
+  font-size: 0.6rem;
+}
+
+.channel-people-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.server-right {
+  width: min(23rem, 34vw);
+  min-width: 18rem;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  border-left: 1px solid rgb(255 255 255 / 0.08);
+  background: #111122;
+}
+
+.server-tabs {
+  display: flex;
+  align-items: stretch;
+  gap: 0.1rem;
+  padding: 0 0.35rem;
+  overflow-x: auto;
+  border-bottom: 1px solid rgb(255 255 255 / 0.08);
+  background: #111122;
+}
+
+.server-tab {
+  padding: 0.7rem 0.55rem;
+  border-radius: 0;
+  border-bottom: 2px solid transparent;
+  background: transparent;
+  color: rgb(255 255 255 / 0.58);
+  font-size: 0.74rem;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.server-tab:hover {
+  color: #fff;
+}
+
+.server-tab[aria-selected="true"] {
+  color: #8ab4f8;
+  border-bottom-color: #8ab4f8;
+}
+
+.server-tab-panels {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+}
+
+.server-tab-panel {
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.server-tab-panel[hidden] {
+  display: none;
+}
+
+.server-right .message-panel {
+  flex: 1;
+  min-height: 0;
+  height: 100%;
+}
+
+.server-right .chat-header {
+  flex-wrap: wrap;
+  gap: 0.35rem;
+  min-height: 0;
+  padding: 0.6rem 0.7rem;
+}
+
+.server-right .chat-header .avatar.large {
+  display: none;
+}
+
+.server-right .chat-heading-group h1 {
+  font-size: 0.92rem;
+}
+
+.server-right .chat-header .toolbar {
+  flex-wrap: wrap;
+  gap: 0.1rem;
+}
+
+.server-right .composer {
+  padding: 0.5rem 0.6rem;
+}
+
+.server-view {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  overflow-y: auto;
+  padding: 0.75rem;
+}
+
+.server-view-note {
+  margin: 0 0 0.6rem;
+  color: rgb(255 255 255 / 0.5);
+  font-size: 0.74rem;
+}
+
+.files-list,
+.people-list,
+.log-lines {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.file-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem;
+  padding: 0.55rem;
+  border: 1px solid rgb(255 255 255 / 0.08);
+  border-radius: 0.55rem;
+  background: rgb(255 255 255 / 0.04);
+  margin-bottom: 0.45rem;
+}
+
+.file-icon {
+  width: 1.9rem;
+  height: 1.9rem;
+  flex: 0 0 auto;
+  display: grid;
+  place-items: center;
+  border-radius: 0.45rem;
+  background: rgb(99 102 241 / 0.25);
+  color: #c7d2fe;
+}
+
+.file-copy {
+  min-width: 0;
+  flex: 1;
+}
+
+.file-copy strong,
+.file-copy span {
+  display: block;
+}
+
+.file-copy strong {
+  overflow: hidden;
+  font-size: 0.8rem;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.file-copy span {
+  color: rgb(255 255 255 / 0.5);
+  font-size: 0.7rem;
+}
+
+.file-open {
+  padding: 0.35rem 0.6rem;
+  border-radius: 0.4rem;
+  background: #2563eb;
+  color: #fff;
+  font-size: 0.72rem;
+  font-weight: 700;
+}
+
+.file-stored {
+  color: rgb(255 255 255 / 0.45);
+  font-size: 0.7rem;
+}
+
+.file-action {
+  flex-basis: 100%;
+}
+
+.logs-view {
+  overflow: hidden;
+}
+
+.logs-empty {
+  padding: 0.5rem 0.2rem;
+}
+
+.log-lines {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 0.65rem;
+  border: 1px solid rgb(255 255 255 / 0.08);
+  border-radius: 0.55rem;
+  background: #0c0c1a;
+  font-family: ui-monospace, "Cascadia Mono", Consolas, "Courier New", monospace;
+  font-size: 0.71rem;
+  line-height: 1.55;
+}
+
+.log-line {
+  color: rgb(255 255 255 / 0.85);
+  word-break: break-word;
+}
+
+.log-time {
+  color: #8a8a8a;
+}
+
+.log-line.voice {
+  color: #4ade80;
+}
+
+.log-line.message {
+  color: #c7d2fe;
+}
+
+.log-line.file {
+  color: #93c5fd;
+}
+
+.log-line.error {
+  color: #f87171;
+}
+
+.logs-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 0.5rem;
+  padding-top: 0.6rem;
+}
+
+.logs-clear {
+  padding: 0.45rem 0.85rem;
+  border-radius: 0.45rem;
+  background: #252538;
+  color: #fff;
+  font-size: 0.74rem;
+}
+
+.logs-save {
+  padding: 0.45rem 0.85rem;
+  border-radius: 0.45rem;
+  background: #2563eb;
+  color: #fff;
+  font-size: 0.74rem;
+  font-weight: 700;
+}
+
+.logs-clear:disabled,
+.logs-save:disabled {
+  opacity: 0.45;
+}
+
+.people-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 0.55rem;
+  padding: 0.5rem 0.4rem;
+  border-bottom: 1px solid rgb(255 255 255 / 0.06);
+}
+
+.people-avatar {
+  width: 2.1rem;
+  height: 2.1rem;
+  flex: 0 0 auto;
+  position: relative;
+  font-size: 0.85rem;
+}
+
+.people-copy {
+  min-width: 0;
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  gap: 0.12rem;
+}
+
+.people-copy strong {
+  overflow: hidden;
+  font-size: 0.82rem;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.people-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.3rem;
+  margin-top: 0.15rem;
+}
+
+/* ---- Meet lobby (server page, not in a call) ---- */
+
+.meet-lobby {
+  flex: 1;
+  min-width: 0;
+  display: grid;
+  place-items: center;
+  padding: 2rem;
+  background: #202124;
+  color: #e8eaed;
+}
+
+.meet-lobby-card {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 0.7rem;
+  max-width: 28rem;
+  text-align: center;
+}
+
+.meet-lobby-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  padding: 0.3rem 0.7rem;
+  border-radius: 999px;
+  background: #3c4043;
+  color: #8ab4f8;
+  font-size: 0.72rem;
+  font-weight: 600;
+}
+
+.meet-lobby-card h2 {
+  margin: 0;
+  font-size: 1.45rem;
+}
+
+.meet-lobby-card p {
+  margin: 0;
+  color: #9aa0a6;
+  font-size: 0.85rem;
+}
+
+.meet-lobby-people {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 0.45rem;
+}
+
+.meet-lobby-person {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  padding: 0.25rem 0.6rem 0.25rem 0.3rem;
+  border-radius: 999px;
+  background: #3c4043;
+  font-size: 0.75rem;
+}
+
+.meet-lobby-avatar {
+  width: 1.4rem;
+  height: 1.4rem;
+  font-size: 0.65rem;
+}
+
+.join-call-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.45rem;
+  margin-top: 0.4rem;
+  padding: 0.7rem 1.5rem;
+  border-radius: 1.5rem;
+  background: #1a73e8;
+  color: #fff;
+  font-size: 0.9rem;
+  font-weight: 600;
+}
+
+.join-call-btn:hover {
+  background: #1765cc;
 }
