@@ -6,6 +6,7 @@ import { deriveMessageStatus } from "../../utils/chat";
 import { formatTime } from "../../utils/date";
 import { MessageActions } from "./MessageActions";
 import { MessageText } from "./MessageText";
+import { VoiceNote } from "./VoiceNote";
 
 interface MessageBubbleProps {
   message: Message;
@@ -107,7 +108,9 @@ export const MessageBubble = forwardRef<HTMLDivElement, MessageBubbleProps>(func
           {message.type === "image" && message.fileUrl && (
             <img src={message.fileUrl} alt={`Attachment from ${message.senderName}`} />
           )}
-          {message.unsent ? (
+          {message.type === "voice" && message.fileUrl ? (
+            !message.unsent && <VoiceNote fileUrl={message.fileUrl} senderName={message.senderName} />
+          ) : message.unsent ? (
             <p className="unsent-note">Message unsent</p>
           ) : editing ? (
             <span className="inline-editor">

@@ -2756,3 +2756,284 @@ a:focus-visible,
 .meeting-item .meeting-join {
   justify-self: start;
 }
+
+/* ---- Status activity, channel creation, attach menu, voice notes, day calendar ---- */
+
+.sidebar-title-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.2rem;
+}
+
+.user-copy .user-activity {
+  color: #86efac;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.activity-form {
+  display: grid;
+  gap: 0.3rem;
+  padding: 0.4rem 0.55rem;
+  font-size: 0.78rem;
+}
+
+.activity-form label {
+  color: rgb(255 255 255 / 0.65);
+  font-size: 0.72rem;
+}
+
+.activity-row {
+  display: flex;
+  gap: 0.3rem;
+}
+
+.activity-row input {
+  flex: 1;
+  min-width: 0;
+  padding: 0.35rem 0.5rem;
+  border: 1px solid rgb(255 255 255 / 0.14);
+  border-radius: 0.4rem;
+  background: #0e0e1e;
+  color: inherit;
+  font-size: 0.78rem;
+}
+
+.activity-row button,
+.activity-clear {
+  padding: 0.35rem 0.55rem;
+  border-radius: 0.4rem;
+  background: rgb(99 102 241 / 0.35);
+  color: #fff;
+  font-size: 0.75rem;
+  font-weight: 600;
+}
+
+.activity-clear {
+  justify-self: start;
+  background: rgb(255 255 255 / 0.08);
+  color: rgb(255 255 255 / 0.8);
+}
+
+.activity-row button:hover {
+  background: rgb(99 102 241 / 0.55);
+}
+
+.composer {
+  position: relative;
+}
+
+.attach-plus {
+  flex: 0 0 auto;
+}
+
+.attach-menu {
+  position: absolute;
+  bottom: calc(100% + 0.35rem);
+  left: 0.5rem;
+  z-index: 30;
+  display: grid;
+  gap: 0.15rem;
+  min-width: 12rem;
+  padding: 0.3rem;
+  border: 1px solid rgb(255 255 255 / 0.14);
+  border-radius: 0.55rem;
+  background: #1b1b2e;
+  box-shadow: 0 0.8rem 2rem rgb(0 0 0 / 0.45);
+}
+
+.attach-menu button {
+  display: flex;
+  align-items: center;
+  gap: 0.45rem;
+  padding: 0.45rem 0.55rem;
+  border-radius: 0.4rem;
+  background: transparent;
+  color: rgb(255 255 255 / 0.88);
+  font-size: 0.8rem;
+  text-align: left;
+}
+
+.attach-menu button:hover {
+  background: rgb(255 255 255 / 0.1);
+}
+
+.link-attach-bar,
+.recording-bar {
+  display: flex;
+  align-items: center;
+  gap: 0.45rem;
+  padding: 0.45rem 0.6rem;
+  border: 1px solid rgb(255 255 255 / 0.12);
+  border-radius: 0.5rem;
+  background: rgb(255 255 255 / 0.05);
+  font-size: 0.8rem;
+}
+
+.link-attach-bar input {
+  flex: 1;
+  min-width: 0;
+  padding: 0.4rem 0.5rem;
+  border: 1px solid rgb(255 255 255 / 0.14);
+  border-radius: 0.4rem;
+  background: #0e0e1e;
+  color: inherit;
+}
+
+.recording-dot {
+  width: 0.6rem;
+  height: 0.6rem;
+  flex: 0 0 auto;
+  border-radius: 999px;
+  background: #ef4444;
+  animation: record-pulse 1s infinite;
+}
+
+@keyframes record-pulse {
+  50% {
+    opacity: 0.35;
+  }
+}
+
+.recording-label {
+  flex: 1;
+  font-variant-numeric: tabular-nums;
+}
+
+.mic-button {
+  background: #22c55e;
+  color: #052e16;
+}
+
+.mic-button:hover {
+  background: #4ade80;
+}
+
+.composer-error {
+  margin: 0 0.5rem;
+}
+
+.voice-note {
+  display: flex;
+  flex-direction: column;
+  gap: 0.35rem;
+}
+
+.voice-note-play {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4rem;
+  padding: 0.4rem 0.65rem;
+  border-radius: 999px;
+  background: rgb(99 102 241 / 0.3);
+  color: #fff;
+  font-size: 0.8rem;
+  font-weight: 600;
+}
+
+.voice-note-play:hover {
+  background: rgb(99 102 241 / 0.5);
+}
+
+.voice-note-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.3rem;
+  font-size: 0.74rem;
+  color: rgb(255 255 255 / 0.65);
+}
+
+.voice-note audio {
+  width: 100%;
+  max-width: 16rem;
+}
+
+.voice-note-error {
+  font-size: 0.75rem;
+  color: #fecaca;
+}
+
+.calendar-wrap {
+  padding: 0.65rem 0.7rem 0;
+}
+
+.calendar-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 0.35rem;
+  font-size: 0.82rem;
+}
+
+.calendar-grid {
+  display: grid;
+  grid-template-columns: repeat(7, minmax(0, 1fr));
+  gap: 0.15rem;
+}
+
+.calendar-weekday {
+  padding: 0.15rem 0;
+  text-align: center;
+  font-size: 0.65rem;
+  color: rgb(255 255 255 / 0.5);
+}
+
+.calendar-day {
+  display: grid;
+  justify-items: center;
+  gap: 0.1rem;
+  padding: 0.25rem 0 0.2rem;
+  border-radius: 0.4rem;
+  background: transparent;
+  color: rgb(255 255 255 / 0.85);
+  font-size: 0.74rem;
+}
+
+.calendar-day:hover {
+  background: rgb(255 255 255 / 0.08);
+}
+
+.calendar-day.outside {
+  color: rgb(255 255 255 / 0.35);
+}
+
+.calendar-day.today {
+  outline: 1px solid rgb(250 204 21 / 0.7);
+}
+
+.calendar-day.selected {
+  background: #6366f1;
+  color: #fff;
+}
+
+.calendar-day.has-meeting {
+  font-weight: 700;
+}
+
+.calendar-dots {
+  display: flex;
+  gap: 0.12rem;
+  height: 0.22rem;
+}
+
+.calendar-dot {
+  width: 0.22rem;
+  height: 0.22rem;
+  border-radius: 999px;
+  background: #22c55e;
+}
+
+.calendar-day.selected .calendar-dot {
+  background: #fff;
+}
+
+.meeting-day-list {
+  padding: 0 0.7rem;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .recording-dot {
+    animation: none;
+  }
+}

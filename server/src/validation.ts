@@ -22,6 +22,8 @@ export const LIMITS = {
   maxComment: 1000,
   maxPostUrl: 2048,
   maxMuteKey: 120,
+  maxActivity: 60,
+  maxChannelName: 40,
 } as const;
 
 export class HttpError extends Error {

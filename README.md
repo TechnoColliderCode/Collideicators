@@ -94,6 +94,11 @@ Borrowed from the apps this project mashes together:
 
 ## Calls and media
 
+- Voice channels: add more voice rooms to a server with the plus button in the server sidebar (name and max people, 2 to 50).
+- Voice messages (WhatsApp style): when the message box is empty, the send button becomes a mic button. Tap it to record a voice message; the bar shows a red dot and a timer, with a Cancel button and a Send button. Recordings are uploaded to the server and play for everyone in the chat. Max 2 MB per recording.
+- Attach menu: the plus button next to the paperclip opens more options: "Photo from device" (file picker) and "Image from link" (send a photo from a URL).
+- Account status: the line under your name in the user bar no longer shows your email. It shows your status (Online, Idle, Do not disturb, Invisible) or your activity (for example "Playing Minecraft"), which you can set or clear from the account menu.
+- Teams style calendar: the Calendar panel shows the days of the month. Move between months, click a day to pick it, and see its meetings. Days with meetings show green dots, today has a yellow ring, and the selected day is filled. The meeting form uses the clicked day as the start time.
 - Microphone, camera, and screen capture use real browser APIs (`getUserMedia` / `getDisplayMedia`), so permission prompts appear when you join a voice room, start a call, or turn the camera on.
 - If access is blocked or no device exists, the call panel shows a warning banner instead of pretending to be connected.
 - Mute, camera, and screen-share buttons toggle the actual media tracks, and the self view and present tiles render the live streams.

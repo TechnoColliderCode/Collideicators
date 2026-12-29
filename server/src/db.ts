@@ -22,6 +22,7 @@ db.exec(`
     full_name TEXT NOT NULL COLLATE NOCASE UNIQUE,
     email TEXT NOT NULL UNIQUE,
     status TEXT NOT NULL DEFAULT 'online',
+    activity TEXT NOT NULL DEFAULT '',
     password_hash TEXT NOT NULL,
     created_at TEXT NOT NULL
   );
@@ -216,7 +217,24 @@ db.exec(`
     updated_at TEXT NOT NULL,
     PRIMARY KEY (meeting_id, user_id)
   );
+
+  CREATE TABLE IF NOT EXISTS files (
+    id TEXT PRIMARY KEY,
+    owner_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    mime TEXT NOT NULL,
+    size INTEGER NOT NULL,
+    data BLOB NOT NULL,
+    created_at TEXT NOT NULL
+  );
 `);
+
+// Migration for databases made before the activity field existed.
+{
+  const userColumns = db.prepare("PRAGMA table_info(users)").all() as { name: string }[];
+  if (!userColumns.some((column) => column.name === "activity")) {
+    db.exec("ALTER TABLE users ADD COLUMN activity TEXT NOT NULL DEFAULT ''");
+  }
+}
 
 export const query = <T>(sql: string, params: SQLInputValue[] = []): T[] =>
   db.prepare(sql).all(...params) as unknown as T[];

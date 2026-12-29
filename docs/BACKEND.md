@@ -99,7 +99,7 @@ Only data the user is allowed to see is included: servers they are a member of, 
 | POST | `/api/servers/:id/invite/reset` | – | Owner only. Returns the new code. |
 | POST | `/api/conversations` | `{ participantIds, name }` | Group when 2+ other people are selected. Max 30 members including you. |
 | POST | `/api/conversations/direct` | `{ userId }` | Returns the existing direct chat or creates one. |
-| POST | `/api/messages` | `{ target: { kind, id }, content, type?, fileUrl?, replyToMessageId? }` | `kind` is `channel` or `conversation`; `id` is that channel/conversation id. |
+| POST | `/api/messages` | `{ target: { kind, id }, content, type?, fileUrl?, replyToMessageId? }` | `kind` is `channel` or `conversation`; `id` is that channel/conversation id. `type` is `text`, `image`, `file` or `voice`; voice messages need a `fileUrl` from `/api/uploads/audio` (`/api/files/<id>`). |
 | PATCH | `/api/messages/:id` | `{ content }` | Sender only. |
 | DELETE | `/api/messages/:id` | – | Sender only. Marks the message unsent and clears reactions. |
 | POST | `/api/messages/:id/reactions` | `{ emoji }` | Toggles your reaction. One reaction per user per message. |
@@ -110,12 +110,15 @@ Only data the user is allowed to see is included: servers they are a member of, 
 
 | Method | Path | Body |
 | --- | --- | --- |
-| PATCH | `/api/users/me` | `{ status }` – `online`, `idle`, `dnd` or `offline` |
+| PATCH | `/api/users/me` | `{ status?, activity? }` – `status` is `online`, `idle`, `dnd` or `offline`; `activity` is free text up to 60 characters (shown as "Playing ...") |
 | POST | `/api/friends/requests` | `{ targetUserId }` |
 | PATCH | `/api/friends/:id` | `{ status }` – `accepted`, `declined` or `pending` |
 | DELETE | `/api/friends/:id` | – |
 | POST | `/api/meetings` | `{ title, startsAt, participantIds }` |
 | DELETE | `/api/meetings/:id` | Host only |
+| POST | `/api/channels` | `{ serverId, name, maxParticipants? }` – adds a voice channel to a server you are in. `maxParticipants` is 2 to 50 (default 25). |
+| POST | `/api/uploads/audio` | Raw audio body (`Content-Type: audio/webm`, `audio/ogg`, `audio/mp4`, `audio/mpeg`, `audio/wav` and similar, max 2 MB). Returns `{ fileUrl, size, mime }`. |
+| GET | `/api/files/:fileId` | Returns the stored file. Only the owner, or a user who can see a message that uses the file, may read it. |
 | POST | `/api/voice/join` | `{ channelId }` – must be a member of the server |
 | POST | `/api/voice/leave` | – |
 | PATCH | `/api/voice` | `{ muted?, deafened? }` |

@@ -66,7 +66,7 @@ interface WireVoiceSession {
 type WireEvent =
   | WireMessageEvent
   | { type: "channel"; channel: Channel }
-  | { type: "presence"; userId: string; status: PresenceStatus }
+  | { type: "presence"; userId: string; status: PresenceStatus; activity?: string }
   | { type: "voice"; sessions: WireVoiceSession[] }
   | { type: "call:presence"; room: string; userIds: string[] }
   | { type: "refresh" }
@@ -389,7 +389,9 @@ const handleEvent = (event: WireEvent) => {
       setState({
         ...state,
         users: state.users.map((user) =>
-          user.id === event.userId ? { ...user, status: event.status } : user,
+          user.id === event.userId
+            ? { ...user, status: event.status, ...(event.activity !== undefined ? { activity: event.activity } : {}) }
+            : user,
         ),
       });
       return;
@@ -686,6 +688,19 @@ export const localStore = {
     runQuietly(api("/api/users/me", { method: "PATCH", body: { status } }));
   },
 
+  updateUserActivity(activity: string) {
+    const next = activity.trim().slice(0, 60);
+    if (state.currentUserId) {
+      setState({
+        ...state,
+        users: state.users.map((user) =>
+          user.id === state.currentUserId ? { ...user, activity: next } : user,
+        ),
+      });
+    }
+    runQuietly(api("/api/users/me", { method: "PATCH", body: { activity: next } }));
+  },
+
   joinVoice(channelId: string, userId: string) {
     const mine = state.voice.channelId;
     const participantIds =
@@ -856,6 +871,61 @@ export const localStore = {
 
   toggleMute(key: string) {
     runQuietly(api("/api/mutes", { method: "POST", body: { key } }).then(() => refreshState()));
+  },
+
+  async createChannel(serverId: string, name: string, maxParticipants: number): Promise<Channel> {
+    const result = await api<{ channel: Channel }>("/api/channels", {
+      method: "POST",
+      body: { serverId, name, maxParticipants },
+    });
+    await refreshState();
+    return result.channel;
+  },
+
+  async uploadVoice(blob: Blob, mime: string): Promise<string> {
+    const token = getToken();
+    const response = await fetch("/api/uploads/audio", {
+      method: "POST",
+      headers: {
+        "Content-Type": mime.split(";")[0].trim() || "audio/webm",
+        ...(token ? { Authorization: `Bearer ${token}` } : {}),
+      },
+      body: blob,
+    });
+    if (response.status === 401) {
+      handleUnauthorized();
+    }
+    let payload: unknown = null;
+    try {
+      payload = await response.json();
+    } catch {
+      payload = null;
+    }
+    if (!response.ok) {
+      const message =
+        typeof payload === "object" &&
+        payload !== null &&
+        typeof (payload as { error?: unknown }).error === "string"
+          ? (payload as { error: string }).error
+          : "Could not upload the voice message.";
+      throw new Error(message);
+    }
+    return (payload as { fileUrl: string }).fileUrl;
+  },
+
+  async loadFileUrl(path: string): Promise<string> {
+    const token = getToken();
+    const response = await fetch(path, {
+      headers: token ? { Authorization: `Bearer ${token}` } : {},
+    });
+    if (response.status === 401) {
+      handleUnauthorized();
+    }
+    if (!response.ok) {
+      throw new Error("Could not load the voice message.");
+    }
+    const blob = await response.blob();
+    return URL.createObjectURL(blob);
   },
 
   async createServer(_owner: User, name: string): Promise<{ server: Server; channels: Channel[] }> {

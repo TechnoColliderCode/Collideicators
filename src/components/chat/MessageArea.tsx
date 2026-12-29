@@ -2,14 +2,20 @@ import {
   AtSign,
   Bell,
   BellOff,
+  Check,
+  Image as ImageIcon,
+  Link2,
   MessageCircle,
+  Mic,
   MoreVertical,
   Paperclip,
   Phone,
   Pin,
+  Plus,
   Reply,
   Send,
   Smile,
+  Trash2,
   Users,
   Video,
   X,
@@ -45,7 +51,15 @@ interface MessageAreaProps {
   onToggleMembers?: () => void;
   muted?: boolean;
   onToggleMute?: () => void;
+  onUploadVoice: (blob: Blob, mime: string) => Promise<string>;
+  onSendVoice: (fileUrl: string, replyTo: Message | null) => void;
 }
+
+const formatRecordTime = (totalSeconds: number) => {
+  const minutes = Math.floor(totalSeconds / 60).toString().padStart(2, "0");
+  const seconds = (totalSeconds % 60).toString().padStart(2, "0");
+  return `${minutes}:${seconds}`;
+};
 
 export function MessageArea({
   messages,
@@ -69,11 +83,26 @@ export function MessageArea({
   onToggleMembers,
   muted,
   onToggleMute,
+  onUploadVoice,
+  onSendVoice,
 }: MessageAreaProps) {
   const [text, setText] = useState("");
   const [showEmoji, setShowEmoji] = useState(false);
   const [showPins, setShowPins] = useState(false);
   const [attachError, setAttachError] = useState("");
+  const [attachMenu, setAttachMenu] = useState(false);
+  const [linkOpen, setLinkOpen] = useState(false);
+  const [linkInput, setLinkInput] = useState("");
+  const [linkError, setLinkError] = useState("");
+  const [recording, setRecording] = useState(false);
+  const [recordSeconds, setRecordSeconds] = useState(0);
+  const [voiceError, setVoiceError] = useState("");
+  const recorderRef = useRef<MediaRecorder | null>(null);
+  const chunksRef = useRef<Blob[]>([]);
+  const streamRef = useRef<MediaStream | null>(null);
+  const cancelledRef = useRef(false);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const recordTimerRef = useRef<number | null>(null);
   const [mention, setMention] = useState<MentionCandidate | null>(null);
   const [mentionIndex, setMentionIndex] = useState(0);
   const [now, setNow] = useState(() => Date.now());
@@ -101,6 +130,91 @@ export function MessageArea({
     setMention(null);
     setMentionIndex(0);
   }, [participants]);
+
+  const cleanupRecorder = () => {
+    if (recordTimerRef.current !== null) {
+      window.clearInterval(recordTimerRef.current);
+      recordTimerRef.current = null;
+    }
+    streamRef.current?.getTracks().forEach((track) => track.stop());
+    streamRef.current = null;
+    recorderRef.current = null;
+    chunksRef.current = [];
+    setRecording(false);
+    setRecordSeconds(0);
+  };
+
+  const startRecording = async () => {
+    setVoiceError("");
+    if (
+      typeof navigator === "undefined" ||
+      !navigator.mediaDevices?.getUserMedia ||
+      typeof MediaRecorder === "undefined"
+    ) {
+      setVoiceError("Voice messages are not supported in this browser.");
+      return;
+    }
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      const recorder = new MediaRecorder(stream);
+      streamRef.current = stream;
+      recorderRef.current = recorder;
+      chunksRef.current = [];
+      cancelledRef.current = false;
+      recorder.ondataavailable = (event) => {
+        if (event.data.size > 0) {
+          chunksRef.current.push(event.data);
+        }
+      };
+      recorder.onstop = () => {
+        const cancelled = cancelledRef.current;
+        const chunks = chunksRef.current;
+        const mime = recorder.mimeType || "audio/webm";
+        cleanupRecorder();
+        if (cancelled || chunks.length === 0) {
+          return;
+        }
+        const blob = new Blob(chunks, { type: mime });
+        void onUploadVoice(blob, mime)
+          .then((fileUrl) => {
+            onSendVoice(fileUrl, replyTo);
+          })
+          .catch((error: unknown) => {
+            setVoiceError(error instanceof Error ? error.message : "Could not send the voice message.");
+          });
+      };
+      recorder.start();
+      setRecording(true);
+      setRecordSeconds(0);
+      recordTimerRef.current = window.setInterval(() => setRecordSeconds((value) => value + 1), 1000);
+    } catch {
+      setVoiceError("Microphone access was blocked, so voice messages are off.");
+    }
+  };
+
+  const stopRecording = (cancel: boolean) => {
+    cancelledRef.current = cancel;
+    const recorder = recorderRef.current;
+    if (recorder && recorder.state !== "inactive") {
+      recorder.stop();
+    } else {
+      cleanupRecorder();
+    }
+  };
+
+  useEffect(() => {
+    return () => {
+      cancelledRef.current = true;
+      const recorder = recorderRef.current;
+      if (recorder && recorder.state !== "inactive") {
+        recorder.stop();
+      }
+      if (recordTimerRef.current !== null) {
+        window.clearInterval(recordTimerRef.current);
+      }
+      streamRef.current?.getTracks().forEach((track) => track.stop());
+    };
+  }, []);
 
   const updateText = (value: string, caret: number) => {
     setText(value);
@@ -365,6 +479,50 @@ export function MessageArea({
             </div>
           )}
 
+          {linkOpen && (
+            <div className="link-attach-bar">
+              <Link2 aria-hidden="true" size={14} />
+              <label className="sr-only" htmlFor="attach-image-link">
+                Image link
+              </label>
+              <input
+                id="attach-image-link"
+                value={linkInput}
+                onChange={(event) => setLinkInput(event.target.value)}
+                placeholder="https://example.com/photo.jpg"
+                inputMode="url"
+              />
+              <button
+                type="button"
+                className="chip-button active"
+                onClick={() => {
+                  const url = linkInput.trim();
+                  if (!/^https?:\/\//i.test(url)) {
+                    setLinkError("The link must start with http:// or https://.");
+                    return;
+                  }
+                  setLinkError("");
+                  onSendMessage("Image from link", url, replyTo);
+                  setLinkInput("");
+                  setLinkOpen(false);
+                }}
+              >
+                Send
+              </button>
+              <button
+                type="button"
+                className="icon-button"
+                aria-label="Cancel image link"
+                onClick={() => {
+                  setLinkOpen(false);
+                  setLinkError("");
+                }}
+              >
+                <X aria-hidden="true" size={14} />
+              </button>
+            </div>
+          )}
+
           {mention && mentionUsers.length > 0 && (
             <div className="mention-menu" role="listbox" aria-label="Mention suggestions">
               {mentionUsers.map((user, index) => (
@@ -386,12 +544,71 @@ export function MessageArea({
             </div>
           )}
 
+          <button
+            type="button"
+            className={`icon-button attach-plus ${attachMenu ? "active-tool" : ""}`}
+            aria-label="More ways to attach"
+            aria-haspopup="menu"
+            aria-expanded={attachMenu}
+            onClick={() => setAttachMenu((open) => !open)}
+          >
+            <Plus aria-hidden="true" size={18} />
+          </button>
+          {attachMenu && (
+            <div className="attach-menu" role="menu" aria-label="Attach options">
+              <button
+                type="button"
+                role="menuitem"
+                onClick={() => {
+                  setAttachMenu(false);
+                  fileInputRef.current?.click();
+                }}
+              >
+                <ImageIcon aria-hidden="true" size={15} />
+                Photo from device
+              </button>
+              <button
+                type="button"
+                role="menuitem"
+                onClick={() => {
+                  setAttachMenu(false);
+                  setLinkError("");
+                  setLinkOpen(true);
+                }}
+              >
+                <Link2 aria-hidden="true" size={15} />
+                Image from link
+              </button>
+            </div>
+          )}
           <label className="file-button">
             <span className="sr-only">Attach an image</span>
             <Paperclip aria-hidden="true" size={18} />
-            <input type="file" accept="image/*" onChange={uploadFile} />
+            <input ref={fileInputRef} type="file" accept="image/*" onChange={uploadFile} />
           </label>
 
+          {recording ? (
+            <div className="recording-bar composer-input" role="status">
+              <span className="recording-dot" aria-hidden="true" />
+              <span className="recording-label">Recording {formatRecordTime(recordSeconds)}</span>
+              <button
+                type="button"
+                className="icon-button"
+                aria-label="Cancel voice message"
+                onClick={() => stopRecording(true)}
+              >
+                <Trash2 aria-hidden="true" size={16} />
+              </button>
+              <button
+                type="button"
+                className="chip-button active"
+                aria-label="Send voice message"
+                onClick={() => stopRecording(false)}
+              >
+                <Check aria-hidden="true" size={15} /> Send
+              </button>
+            </div>
+          ) : (
           <div className="composer-input">
             <div className="composer-tools">
               <button
@@ -421,16 +638,29 @@ export function MessageArea({
               placeholder={`Message ${chatTitle}`}
               data-focus-target="composer"
             />
-            {attachError && (
-              <p className="auth-error" role="alert">
-                {attachError}
-              </p>
-            )}
           </div>
+          )}
 
-          <button type="submit" className="send-button" disabled={!text.trim()} aria-label="Send message">
-            <Send aria-hidden="true" size={18} />
-          </button>
+          {(attachError || linkError || voiceError) && (
+            <p className="auth-error composer-error" role="alert">
+              {attachError || linkError || voiceError}
+            </p>
+          )}
+
+          {recording ? null : text.trim() ? (
+            <button type="submit" className="send-button" aria-label="Send message">
+              <Send aria-hidden="true" size={18} />
+            </button>
+          ) : (
+            <button
+              type="button"
+              className="send-button mic-button"
+              aria-label="Record voice message"
+              onClick={() => void startRecording()}
+            >
+              <Mic aria-hidden="true" size={18} />
+            </button>
+          )}
 
           {showEmoji && <EmojiPicker onPick={insertEmoji} onClose={() => setShowEmoji(false)} />}
         </form>

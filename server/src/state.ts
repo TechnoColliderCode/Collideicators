@@ -302,13 +302,14 @@ export const listVisiblePosts = (viewerId: string): PostDTO[] =>
   ).map((row) => mapPost(row, viewerId));
 
 export const buildState = (userId: string) => {
-  const users = query<{ id: string; full_name: string; email: string; status: string }>(
-    "SELECT id, full_name, email, status FROM users ORDER BY created_at ASC",
+  const users = query<{ id: string; full_name: string; email: string; status: string; activity: string }>(
+    "SELECT id, full_name, email, status, activity FROM users ORDER BY created_at ASC",
   ).map((row) => ({
     id: row.id,
     fullName: row.full_name,
     email: row.id === userId ? row.email : "",
     status: row.status,
+    activity: row.activity ?? "",
   }));
 
   const serverRows = query<{

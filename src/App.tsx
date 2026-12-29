@@ -9,6 +9,7 @@ import { MembersPanel } from "./components/layout/MembersPanel";
 import { ServerBar } from "./components/layout/ServerBar";
 import { ExploreView } from "./components/explore/ExploreView";
 import { AddPeopleModal } from "./components/modals/AddPeopleModal";
+import { CreateChannelModal } from "./components/modals/CreateChannelModal";
 import { CreateServerModal } from "./components/modals/CreateServerModal";
 import { InviteServerModal } from "./components/modals/InviteServerModal";
 import { JoinServerModal } from "./components/modals/JoinServerModal";
@@ -43,6 +44,7 @@ function App() {
   const [showFriends, setShowFriends] = useState(false);
   const [showExplore, setShowExplore] = useState(false);
   const [showAddPeople, setShowAddPeople] = useState(false);
+  const [showCreateChannel, setShowCreateChannel] = useState(false);
   const [showMembers, setShowMembers] = useState(false);
   const [rightTab, setRightTab] = useState<"notifications" | "calendar" | null>(null);
   const [call, setCall] = useState<ActiveCall | null>(null);
@@ -367,6 +369,35 @@ function App() {
     }
   };
 
+  const sendVoiceMessage = async (fileUrl: string, reply: Message | null = null) => {
+    if (!currentUser || !activeTarget) {
+      return;
+    }
+    try {
+      await localStore.sendMessage(
+        activeTarget,
+        currentUser,
+        "Voice message",
+        "voice",
+        fileUrl,
+        reply ? replyPayload(reply) : null,
+      );
+      setReplyTarget(null);
+      setAnnouncement("Sent a voice message.");
+    } catch (error) {
+      setAnnouncement(error instanceof Error ? error.message : "Could not send the voice message.");
+    }
+  };
+
+  const createChannel = async (name: string, maxParticipants: number) => {
+    if (!activeServer) {
+      return;
+    }
+    const channel = await localStore.createChannel(activeServer.id, name, maxParticipants);
+    setAnnouncement(`Created channel ${channel.name}.`);
+    setActiveChannelId(channel.id);
+  };
+
   const startDirectConversation = async (otherUserId: string) => {
     if (!currentUser) {
       return;
@@ -539,6 +570,14 @@ function App() {
     }
     localStore.updateUserStatus(currentUser.id, status);
     setAnnouncement(`Status set to ${status}.`);
+  };
+
+  const setActivity = (activity: string) => {
+    if (!currentUser) {
+      return;
+    }
+    localStore.updateUserActivity(activity);
+    setAnnouncement(activity ? `Activity set to Playing ${activity}.` : "Activity cleared.");
   };
 
   const toggleVoiceMute = () => {
@@ -789,8 +828,10 @@ function App() {
               setInviteServerId(activeServer.id);
             }
           }}
+          onCreateChannel={() => setShowCreateChannel(true)}
           micLevel={media.level}
           onStatusChange={setPresence}
+          onActivityChange={setActivity}
           onLogout={handleLogout}
           onJoinVoice={joinVoice}
           onLeaveVoice={() => {
@@ -938,6 +979,8 @@ function App() {
                       localStore.toggleMute(activeTargetKey);
                     }
                   }}
+                  onUploadVoice={(blob, mime) => localStore.uploadVoice(blob, mime)}
+                  onSendVoice={(fileUrl, reply) => void sendVoiceMessage(fileUrl, reply)}
                 />
               </aside>
             </div>
@@ -972,6 +1015,8 @@ function App() {
                   localStore.toggleMute(activeTargetKey);
                 }
               }}
+              onUploadVoice={(blob, mime) => localStore.uploadVoice(blob, mime)}
+              onSendVoice={(fileUrl, reply) => void sendVoiceMessage(fileUrl, reply)}
             />
           )}
 
@@ -1010,6 +1055,12 @@ function App() {
         open={showCreateServer}
         onClose={() => setShowCreateServer(false)}
         onCreate={createServer}
+      />
+      <CreateChannelModal
+        open={showCreateChannel && Boolean(activeServer)}
+        serverName={activeServer?.name ?? ""}
+        onClose={() => setShowCreateChannel(false)}
+        onCreate={createChannel}
       />
       <JoinServerModal
         open={showJoinServer}

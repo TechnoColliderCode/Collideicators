@@ -1,6 +1,6 @@
 export type PresenceStatus = "online" | "idle" | "dnd" | "offline";
 
-export type MessageKind = "text" | "image" | "file";
+export type MessageKind = "text" | "image" | "file" | "voice";
 
 export type ChannelKind = "text" | "voice";
 
@@ -15,6 +15,8 @@ export interface User {
   fullName: string;
   email: string;
   status: PresenceStatus;
+  /** What the user is doing, for example "Minecraft". Empty when not set. */
+  activity: string;
   passwordHash?: string;
 }
 

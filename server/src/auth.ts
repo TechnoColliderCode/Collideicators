@@ -31,6 +31,7 @@ export interface UserRow {
   full_name: string;
   email: string;
   status: string;
+  activity: string;
   password_hash: string;
   created_at: string;
 }

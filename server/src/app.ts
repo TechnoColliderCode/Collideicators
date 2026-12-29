@@ -121,6 +121,7 @@ const sanitizeUser = (user: UserRow) => ({
   fullName: user.full_name,
   email: user.email,
   status: user.status,
+  activity: user.activity ?? "",
 });
 
 const requirePassword = (password: unknown): string => {
@@ -519,14 +520,27 @@ export const createApp = () => {
     (req, res, next) => {
       try {
         const body = isRecord(req.body) ? req.body : {};
-        const status = body.status;
-        if (typeof status !== "string" || !(ALLOWED_STATUSES as readonly string[]).includes(status)) {
-          throw badRequest("Invalid status.");
-        }
         const user = currentUser(res);
-        run("UPDATE users SET status = ? WHERE id = ?", [status, user.id]);
-        notifyAll({ type: "presence", userId: user.id, status });
-        res.json({ user: sanitizeUser({ ...user, status }) });
+        let status = user.status;
+        let activity = user.activity ?? "";
+        let changed = false;
+        if (body.status !== undefined) {
+          if (typeof body.status !== "string" || !(ALLOWED_STATUSES as readonly string[]).includes(body.status)) {
+            throw badRequest("Invalid status.");
+          }
+          status = body.status;
+          changed = true;
+        }
+        if (body.activity !== undefined) {
+          activity = optionalString(body.activity, LIMITS.maxActivity, "Activity").trim();
+          changed = true;
+        }
+        if (!changed) {
+          throw badRequest("Nothing to update.");
+        }
+        run("UPDATE users SET status = ?, activity = ? WHERE id = ?", [status, activity, user.id]);
+        notifyAll({ type: "presence", userId: user.id, status, activity });
+        res.json({ user: sanitizeUser({ ...user, status, activity }) });
       } catch (error) {
         next(error);
       }
@@ -640,6 +654,41 @@ export const createApp = () => {
       next(error);
     }
   });
+
+  app.post(
+    "/api/channels",
+    requireAuth,
+    limit("write", 120, 60 * 1000, (_req, res) => currentUser(res).id),
+    (req, res, next) => {
+      try {
+        const user = currentUser(res);
+        const body = isRecord(req.body) ? req.body : {};
+        const serverId = body.serverId;
+        if (!isId(serverId)) {
+          throw badRequest("Choose a server.");
+        }
+        if (!isServerMember(serverId, user.id)) {
+          throw notFound("Could not find that server.");
+        }
+        const name = requireString(body.name, 1, LIMITS.maxChannelName, "Channel name");
+        const rawMax = body.maxParticipants;
+        const maxParticipants =
+          rawMax === undefined || rawMax === null || rawMax === "" ? 25 : Number(rawMax);
+        if (!Number.isInteger(maxParticipants) || maxParticipants < 2 || maxParticipants > 50) {
+          throw badRequest("A channel can hold between 2 and 50 people.");
+        }
+        const channelId = createId("channel");
+        run(
+          "INSERT INTO channels (id, server_id, name, type, max_participants, created_at) VALUES (?, ?, ?, 'voice', ?, ?)",
+          [channelId, serverId, name, maxParticipants, now()],
+        );
+        refreshUsers(serverMemberIds(serverId));
+        res.status(201).json({ channel: mapChannel(channelId) });
+      } catch (error) {
+        next(error);
+      }
+    },
+  );
 
   // ---------------------------------------------------------------- conversations
 
@@ -761,10 +810,15 @@ export const createApp = () => {
         const target = parseTarget(body.target);
         const audience = targetAudience(user.id, target);
         const content = requireString(body.content, 1, LIMITS.maxMessage, "Message");
-        const type = body.type === "image" || body.type === "file" ? body.type : "text";
+        const type =
+          body.type === "image" || body.type === "file" || body.type === "voice" ? body.type : "text";
         const fileUrl = optionalString(body.fileUrl, LIMITS.maxFileUrl, "Attachment");
-        if (fileUrl && !/^(blob:|https?:\/\/)/i.test(fileUrl)) {
+        const isStoredFile = /^\/api\/files\/[a-z]+_[A-Za-z0-9]{4,80}$/.test(fileUrl);
+        if (fileUrl && !/^(blob:|https?:\/\/)/i.test(fileUrl) && !isStoredFile) {
           throw badRequest("Invalid attachment link.");
+        }
+        if (type === "voice" && !isStoredFile) {
+          throw badRequest("Voice messages need an audio file.");
         }
         let replyToMessageId: string | null = null;
         if (body.replyToMessageId !== undefined && body.replyToMessageId !== null) {
@@ -1765,6 +1819,84 @@ export const createApp = () => {
       ]);
       broadcastVoice();
       res.json({ ok: true });
+    } catch (error) {
+      next(error);
+    }
+  });
+
+  // ---------------------------------------------------------------- audio uploads
+
+  const AUDIO_MIME = /^audio\/(webm|ogg|mp4|mpeg|wav|x-m4a|m4a|aac)(;|$)/i;
+
+  app.post(
+    "/api/uploads/audio",
+    requireAuth,
+    limit("uploads", 30, 60 * 1000, (_req, res) => currentUser(res).id),
+    express.raw({ type: "audio/*", limit: "2mb" }),
+    (req, res, next) => {
+      try {
+        const user = currentUser(res);
+        const body: unknown = req.body;
+        if (!Buffer.isBuffer(body) || body.length === 0) {
+          throw badRequest("Send an audio recording.");
+        }
+        const mime = (req.header("content-type") ?? "").toLowerCase();
+        if (!AUDIO_MIME.test(mime)) {
+          throw badRequest("Only audio recordings can be uploaded here.");
+        }
+        const cleanMime = mime.split(";")[0].trim();
+        const fileId = createId("file");
+        run("INSERT INTO files (id, owner_id, mime, size, data, created_at) VALUES (?, ?, ?, ?, ?, ?)", [
+          fileId,
+          user.id,
+          cleanMime,
+          body.length,
+          body,
+          now(),
+        ]);
+        res.status(201).json({ fileUrl: `/api/files/${fileId}`, size: body.length, mime: cleanMime });
+      } catch (error) {
+        next(error);
+      }
+    },
+  );
+
+  app.get("/api/files/:fileId", requireAuth, (req, res, next) => {
+    try {
+      const user = currentUser(res);
+      const fileId = req.params.fileId;
+      if (!isId(fileId)) {
+        throw notFound("Could not find that file.");
+      }
+      const row = queryOne<{ owner_id: string; mime: string; data: Uint8Array }>(
+        "SELECT owner_id, mime, data FROM files WHERE id = ?",
+        [fileId],
+      );
+      if (!row) {
+        throw notFound("Could not find that file.");
+      }
+      if (row.owner_id !== user.id) {
+        // Other users may read a file only when they can see a message that uses it.
+        const linked = queryOne<{ ok: number }>(
+          `SELECT 1 AS ok FROM messages m
+           WHERE m.file_url = ?
+             AND (
+               m.channel_id IN (
+                 SELECT c.id FROM channels c JOIN server_members sm ON sm.server_id = c.server_id WHERE sm.user_id = ?
+               )
+               OR m.conversation_id IN (SELECT conversation_id FROM conversation_participants WHERE user_id = ?)
+             )
+           LIMIT 1`,
+          [`/api/files/${fileId}`, user.id, user.id],
+        );
+        if (!linked) {
+          throw forbidden();
+        }
+      }
+      res.setHeader("Content-Type", row.mime);
+      res.setHeader("Content-Disposition", "inline");
+      res.setHeader("Cache-Control", "private, max-age=3600");
+      res.send(Buffer.from(row.data));
     } catch (error) {
       next(error);
     }

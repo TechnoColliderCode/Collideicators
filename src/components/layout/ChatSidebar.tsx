@@ -38,7 +38,9 @@ interface ChatSidebarProps {
   onShowFriends: () => void;
   onNewChat: () => void;
   onInvite: () => void;
+  onCreateChannel: () => void;
   onStatusChange: (status: PresenceStatus) => void;
+  onActivityChange: (activity: string) => void;
   onLogout: () => void;
   onJoinVoice: (channelId: string) => void;
   onLeaveVoice: () => void;
@@ -67,7 +69,9 @@ export function ChatSidebar({
   onShowFriends,
   onNewChat,
   onInvite,
+  onCreateChannel,
   onStatusChange,
+  onActivityChange,
   onLogout,
   onJoinVoice,
   onLeaveVoice,
@@ -80,15 +84,26 @@ export function ChatSidebar({
         {mode === "server" ? (
           <div className="sidebar-title-row">
             <h2>{serverName || "Server"}</h2>
-            <button
-              type="button"
-              className="icon-button"
-              aria-label={`Invite people to ${serverName || "server"}`}
-              aria-haspopup="dialog"
-              onClick={onInvite}
-            >
-              <UserPlus aria-hidden="true" size={16} />
-            </button>
+            <span className="sidebar-title-actions">
+              <button
+                type="button"
+                className="icon-button"
+                aria-label="Create voice channel"
+                aria-haspopup="dialog"
+                onClick={onCreateChannel}
+              >
+                <Plus aria-hidden="true" size={16} />
+              </button>
+              <button
+                type="button"
+                className="icon-button"
+                aria-label={`Invite people to ${serverName || "server"}`}
+                aria-haspopup="dialog"
+                onClick={onInvite}
+              >
+                <UserPlus aria-hidden="true" size={16} />
+              </button>
+            </span>
           </div>
         ) : (
           <>
@@ -198,7 +213,12 @@ export function ChatSidebar({
         </div>
       )}
 
-      <UserBar user={currentUser} onStatusChange={onStatusChange} onLogout={onLogout} />
+      <UserBar
+        user={currentUser}
+        onStatusChange={onStatusChange}
+        onActivityChange={onActivityChange}
+        onLogout={onLogout}
+      />
     </aside>
   );
 }
