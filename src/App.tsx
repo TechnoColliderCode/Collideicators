@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import type { CSSProperties } from "react";
 import { AuthScreen } from "./components/auth/AuthScreen";
 import { CallPanel } from "./components/calls/CallPanel";
 import { SkypeCallPanel } from "./components/calls/SkypeCallPanel";
@@ -9,6 +10,7 @@ import { ServerBar } from "./components/layout/ServerBar";
 import { MeetLobby } from "./components/server/MeetLobby";
 import { ServerRightPanel } from "./components/server/ServerRightPanel";
 import type { ServerTab } from "./components/server/ServerRightPanel";
+import { SettingsModal } from "./components/settings/SettingsModal";
 import { ExploreView } from "./components/explore/ExploreView";
 import { AddPeopleModal } from "./components/modals/AddPeopleModal";
 import { CreateChannelModal } from "./components/modals/CreateChannelModal";
@@ -20,6 +22,7 @@ import { RightSidebar } from "./components/utilities/RightSidebar";
 import type { NotificationItem } from "./components/utilities/RightSidebar";
 import { activityLog } from "./data/activityLog";
 import { localStore, replyPayload } from "./data/localStore";
+import { playNotificationSound, settingsStore } from "./data/settings";
 import type { AuthResult } from "./data/localStore";
 import { mediaStore } from "./data/media";
 import { callRoomKey, callStore, parseCallRoomKey } from "./data/rtc";
@@ -49,6 +52,7 @@ function App() {
   const [showAddPeople, setShowAddPeople] = useState(false);
   const [showCreateChannel, setShowCreateChannel] = useState(false);
   const [serverTab, setServerTab] = useState<ServerTab>("chat");
+  const [showSettings, setShowSettings] = useState(false);
   const [rightTab, setRightTab] = useState<"notifications" | "calendar" | null>(null);
   const [call, setCall] = useState<ActiveCall | null>(null);
   const [replyTarget, setReplyTarget] = useState<Message | null>(null);
@@ -71,6 +75,56 @@ function App() {
     callStore.getSnapshot,
     callStore.getSnapshot,
   );
+  const settings = useSyncExternalStore(
+    settingsStore.subscribe,
+    settingsStore.getSnapshot,
+    settingsStore.getSnapshot,
+  );
+  const lastNotifiedRef = useRef<string | null>(null);
+
+  useEffect(() => {
+    const incoming = snapshot.messages.filter(
+      (message) => message.senderId !== snapshot.currentUserId && !message.unsent,
+    );
+    const latest = incoming[incoming.length - 1];
+    if (!latest) {
+      return;
+    }
+    if (lastNotifiedRef.current === null) {
+      lastNotifiedRef.current = latest.id;
+      return;
+    }
+    if (lastNotifiedRef.current === latest.id) {
+      return;
+    }
+    lastNotifiedRef.current = latest.id;
+    if (settings.notificationSound) {
+      playNotificationSound();
+    }
+    if (
+      settings.desktopNotifications &&
+      document.hidden &&
+      typeof Notification !== "undefined" &&
+      Notification.permission === "granted"
+    ) {
+      const body = settings.hideNotificationPreview
+        ? "New message"
+        : latest.type === "text"
+          ? latest.content
+          : "Sent an attachment";
+      try {
+        new Notification(`${latest.senderName} in Collideicator`, { body, tag: latest.id });
+      } catch {
+        // Some browsers block notifications from pages without focus.
+      }
+    }
+  }, [
+    snapshot.messages,
+    snapshot.currentUserId,
+    settings.notificationSound,
+    settings.desktopNotifications,
+    settings.hideNotificationPreview,
+  ]);
 
   useEffect(() => {
     mediaStore.setMicEnabled(!snapshot.voice.muted && !snapshot.voice.deafened);
@@ -625,8 +679,10 @@ function App() {
 
   const resetLocalData = () => {
     callStore.leave();
+    settingsStore.reset();
     localStore.resetLocalData();
     mediaStore.releaseAll();
+    setShowSettings(false);
     const state = localStore.snapshot();
     setActiveServerId(null);
     setActiveChannelId(null);
@@ -649,6 +705,7 @@ function App() {
       getConversationsForUser(state.conversations, result.userId)[0]?.id ?? null,
     );
     setShowFriends(false);
+    setShowSettings(false);
     setCall(null);
     setReplyTarget(null);
     setSearchQuery("");
@@ -671,6 +728,7 @@ function App() {
     setActiveChannelId(null);
     setActiveConversationId(null);
     setShowFriends(false);
+    setShowSettings(false);
     clearCallContext();
     setSearchQuery("");
     setAnnouncement("Logged out.");
@@ -783,7 +841,14 @@ function App() {
     : [];
 
   return (
-    <div className="app-shell">
+    <div
+      className="app-shell"
+      data-theme={settings.theme}
+      data-density={settings.density}
+      data-reduced-motion={settings.reducedMotion ? "true" : "false"}
+      data-hide-badges={settings.showUnreadBadges ? "false" : "true"}
+      style={{ "--chat-scale": settings.chatScale } as CSSProperties}
+    >
       <a className="skip-link" href="#main-content">
         Skip to main content
       </a>
@@ -867,6 +932,7 @@ function App() {
           micLevel={media.level}
           onStatusChange={setPresence}
           onActivityChange={setActivity}
+          onOpenSettings={() => setShowSettings(true)}
           onLogout={handleLogout}
           onJoinVoice={joinVoice}
           onLeaveVoice={leaveVoiceRoom}
@@ -1139,6 +1205,15 @@ function App() {
           }
           return result;
         }}
+      />
+      <SettingsModal
+        open={showSettings}
+        onClose={() => setShowSettings(false)}
+        currentUser={currentUser}
+        onStatusChange={setPresence}
+        onActivityChange={setActivity}
+        onLogout={handleLogout}
+        onResetData={resetLocalData}
       />
     </div>
   );

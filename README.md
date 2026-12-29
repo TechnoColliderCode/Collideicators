@@ -95,6 +95,16 @@ Borrowed from the apps this project mashes together:
 ## Calls and media
 
 - Voice channels: add more voice rooms to a server with the plus button in the server sidebar (name and max people, 2 to 50).
+
+### Discord style settings
+- Open settings with the gear button next to your name. Settings has My Account, Profiles, Privacy & Safety, Appearance, Notifications, Voice & Video, Keybinds and Advanced.
+- My Account: see your name and email, change your status, set or clear your activity, and log out.
+- Privacy & Safety: hide your Playing activity from servers, and hide message previews in desktop notifications.
+- Appearance: Dark or Midnight theme, Cozy or Compact message display, chat font scaling (85 to 130 percent) and reduced motion.
+- Notifications: desktop notifications (asks browser permission first), message sounds with a test button, and unread badges.
+- Voice & Video: choose microphone and camera devices, turn echo cancellation, noise suppression and automatic gain control on or off, and test your microphone level. Device and processing choices apply the next time the microphone or camera starts.
+- Keybinds lists the keyboard shortcuts. Advanced shows account and app info, resets settings, or clears local data.
+- Settings are saved in this browser (`localStorage`) and apply to the whole app.
 - Voice messages (WhatsApp style): when the message box is empty, the send button becomes a mic button. Tap it to record a voice message; the bar shows a red dot and a timer, with a Cancel button and a Send button. Recordings are uploaded to the server and play for everyone in the chat. Max 2 MB per recording.
 - Attach menu: the plus button next to the paperclip opens more options: "Photo from device" (file picker) and "Image from link" (send a photo from a URL).
 - Account status: the line under your name in the user bar no longer shows your email. It shows your status (Online, Idle, Do not disturb, Invisible) or your activity (for example "Playing Minecraft"), which you can set or clear from the account menu.

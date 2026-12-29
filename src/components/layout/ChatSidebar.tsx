@@ -50,6 +50,7 @@ interface ChatSidebarProps {
   onCreateChannel: () => void;
   onStatusChange: (status: PresenceStatus) => void;
   onActivityChange: (activity: string) => void;
+  onOpenSettings: () => void;
   onLogout: () => void;
   onJoinVoice: (channelId: string) => void;
   onLeaveVoice: () => void;
@@ -83,6 +84,7 @@ export function ChatSidebar({
   onCreateChannel,
   onStatusChange,
   onActivityChange,
+  onOpenSettings,
   onLogout,
   onJoinVoice,
   onLeaveVoice,
@@ -230,6 +232,7 @@ export function ChatSidebar({
         user={currentUser}
         onStatusChange={onStatusChange}
         onActivityChange={onActivityChange}
+        onOpenSettings={onOpenSettings}
         onLogout={onLogout}
       />
     </aside>

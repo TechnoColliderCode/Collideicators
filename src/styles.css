@@ -3602,3 +3602,499 @@ a:focus-visible,
 .join-call-btn:hover {
   background: #1765cc;
 }
+
+/* ---- Settings window (Discord style) ---- */
+
+.settings-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 100;
+  display: grid;
+  place-items: center;
+  padding: 1.25rem;
+  background: rgb(0 0 0 / 0.7);
+}
+
+.settings-modal {
+  width: min(60rem, 100%);
+  height: min(42rem, calc(100vh - 2.5rem));
+  display: grid;
+  grid-template-columns: 13.5rem minmax(0, 1fr);
+  overflow: hidden;
+  border: 1px solid rgb(255 255 255 / 0.12);
+  border-radius: 0.9rem;
+  background: #16162a;
+  color: #f7f7fb;
+  box-shadow: 0 1.5rem 4rem rgb(0 0 0 / 0.55);
+}
+
+.settings-nav {
+  display: flex;
+  flex-direction: column;
+  gap: 0.15rem;
+  padding: 0.9rem 0.6rem;
+  overflow-y: auto;
+  border-right: 1px solid rgb(255 255 255 / 0.08);
+  background: #111122;
+}
+
+.settings-nav-title {
+  margin: 0.2rem 0.55rem 0.5rem;
+  color: rgb(255 255 255 / 0.45);
+  font-size: 0.7rem;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+}
+
+.settings-nav button {
+  display: flex;
+  align-items: center;
+  gap: 0.55rem;
+  padding: 0.55rem 0.65rem;
+  border-radius: 0.45rem;
+  background: transparent;
+  color: rgb(255 255 255 / 0.65);
+  font-size: 0.82rem;
+  font-weight: 600;
+  text-align: left;
+}
+
+.settings-nav button:hover {
+  background: rgb(255 255 255 / 0.07);
+  color: #fff;
+}
+
+.settings-nav button.active {
+  background: rgb(255 255 255 / 0.12);
+  color: #fff;
+}
+
+.settings-content {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 0.9rem;
+  overflow-y: auto;
+  padding: 1.2rem 1.4rem 1.6rem;
+}
+
+.settings-content-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 1rem;
+}
+
+.settings-content-head h2 {
+  margin: 0;
+  font-size: 1.2rem;
+}
+
+.settings-card {
+  display: flex;
+  flex-direction: column;
+  gap: 0.8rem;
+  padding: 0.85rem;
+  border: 1px solid rgb(255 255 255 / 0.09);
+  border-radius: 0.7rem;
+  background: rgb(255 255 255 / 0.04);
+}
+
+.settings-subhead {
+  margin: 0;
+  color: rgb(255 255 255 / 0.85);
+  font-size: 0.9rem;
+}
+
+.settings-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 1rem;
+}
+
+.settings-row-copy {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 0.15rem;
+}
+
+.settings-row-copy strong {
+  font-size: 0.84rem;
+  font-weight: 600;
+}
+
+.settings-row-copy span {
+  color: rgb(255 255 255 / 0.5);
+  font-size: 0.75rem;
+}
+
+.settings-note {
+  margin: 0;
+  color: rgb(255 255 255 / 0.5);
+  font-size: 0.75rem;
+  line-height: 1.45;
+}
+
+.settings-profile {
+  display: flex;
+  align-items: center;
+  gap: 0.75rem;
+}
+
+.settings-avatar {
+  position: relative;
+  width: 3.4rem;
+  height: 3.4rem;
+  font-size: 1.3rem;
+}
+
+.settings-avatar-lg {
+  position: relative;
+  width: 4.2rem;
+  height: 4.2rem;
+  font-size: 1.6rem;
+}
+
+.settings-profile-copy {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 0.15rem;
+}
+
+.settings-profile-copy strong {
+  font-size: 1rem;
+}
+
+.settings-profile-copy span {
+  color: rgb(255 255 255 / 0.55);
+  font-size: 0.8rem;
+  overflow-wrap: anywhere;
+}
+
+.settings-profile-preview {
+  display: flex;
+  align-items: center;
+  gap: 0.85rem;
+  padding: 0.75rem;
+  border-radius: 0.6rem;
+  background: #1b1b30;
+}
+
+.settings-profile-preview strong,
+.settings-profile-preview span {
+  display: block;
+}
+
+.settings-profile-preview span {
+  color: rgb(255 255 255 / 0.55);
+  font-size: 0.78rem;
+}
+
+.settings-option-grid {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.45rem;
+}
+
+.settings-option {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.45rem;
+  padding: 0.45rem 0.75rem;
+  border: 1px solid rgb(255 255 255 / 0.12);
+  border-radius: 0.5rem;
+  background: rgb(255 255 255 / 0.04);
+  color: rgb(255 255 255 / 0.75);
+  font-size: 0.8rem;
+  font-weight: 600;
+}
+
+.settings-option:hover {
+  background: rgb(255 255 255 / 0.09);
+  color: #fff;
+}
+
+.settings-option.selected {
+  border-color: #8ab4f8;
+  background: rgb(138 180 248 / 0.16);
+  color: #fff;
+}
+
+.settings-option .presence {
+  position: static;
+  display: inline-block;
+}
+
+.settings-activity-form {
+  display: flex;
+  flex-direction: column;
+  gap: 0.4rem;
+}
+
+.settings-activity-form label {
+  color: rgb(255 255 255 / 0.65);
+  font-size: 0.76rem;
+  font-weight: 600;
+}
+
+.settings-activity-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.45rem;
+}
+
+.settings-activity-row input,
+.settings-select {
+  min-width: 0;
+  padding: 0.5rem 0.65rem;
+  border: 1px solid rgb(255 255 255 / 0.14);
+  border-radius: 0.45rem;
+  background: #252538;
+  color: #fff;
+  font-size: 0.82rem;
+}
+
+.settings-activity-row input {
+  flex: 1;
+  min-width: 10rem;
+}
+
+.settings-select {
+  max-width: 14rem;
+}
+
+.settings-primary,
+.settings-secondary,
+.settings-danger {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.4rem;
+  padding: 0.5rem 0.85rem;
+  border-radius: 0.45rem;
+  font-size: 0.79rem;
+  font-weight: 700;
+}
+
+.settings-primary {
+  background: #2563eb;
+  color: #fff;
+}
+
+.settings-secondary {
+  background: #252538;
+  color: #fff;
+}
+
+.settings-danger {
+  border: 1px solid rgb(239 68 68 / 0.35);
+  background: rgb(239 68 68 / 0.16);
+  color: #fecaca;
+}
+
+.settings-danger-wide {
+  align-self: flex-start;
+}
+
+.settings-button-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.45rem;
+}
+
+.settings-info {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 1rem;
+  padding-bottom: 0.5rem;
+  border-bottom: 1px solid rgb(255 255 255 / 0.06);
+  font-size: 0.8rem;
+}
+
+.settings-info:last-child {
+  padding-bottom: 0;
+  border-bottom: 0;
+}
+
+.settings-info span {
+  color: rgb(255 255 255 / 0.5);
+}
+
+.settings-info strong {
+  overflow-wrap: anywhere;
+  text-align: right;
+}
+
+.settings-switch {
+  position: relative;
+  width: 2.5rem;
+  height: 1.4rem;
+  flex: 0 0 auto;
+  border-radius: 999px;
+  background: #3a3a52;
+}
+
+.settings-switch.on {
+  background: #22c55e;
+}
+
+.settings-switch-thumb {
+  position: absolute;
+  top: 0.15rem;
+  left: 0.15rem;
+  width: 1.1rem;
+  height: 1.1rem;
+  border-radius: 50%;
+  background: #fff;
+  transition: transform 120ms ease;
+}
+
+.settings-switch.on .settings-switch-thumb {
+  transform: translateX(1.1rem);
+}
+
+.settings-slider {
+  width: 10rem;
+  accent-color: #8ab4f8;
+}
+
+.settings-meter-row {
+  display: flex;
+  align-items: center;
+  gap: 0.6rem;
+}
+
+.settings-meter {
+  flex: 1;
+  height: 0.5rem;
+  overflow: hidden;
+  border-radius: 999px;
+  background: rgb(255 255 255 / 0.1);
+}
+
+.settings-meter-fill {
+  display: block;
+  height: 100%;
+  border-radius: inherit;
+  background: linear-gradient(90deg, #22c55e, #86efac);
+  transition: width 120ms linear;
+}
+
+.settings-meter-value {
+  width: 2.5rem;
+  color: rgb(255 255 255 / 0.6);
+  font-size: 0.74rem;
+  text-align: right;
+}
+
+.settings-key-list {
+  display: flex;
+  flex-direction: column;
+  gap: 0.45rem;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.settings-key-list li {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 1rem;
+  font-size: 0.8rem;
+}
+
+.settings-kbd {
+  padding: 0.2rem 0.45rem;
+  border: 1px solid rgb(255 255 255 / 0.14);
+  border-radius: 0.35rem;
+  background: #252538;
+  font-family: ui-monospace, Consolas, monospace;
+  font-size: 0.72rem;
+  white-space: nowrap;
+}
+
+@media (max-width: 720px) {
+  .settings-modal {
+    grid-template-columns: 1fr;
+    height: calc(100vh - 2rem);
+  }
+
+  .settings-nav {
+    flex-direction: row;
+    flex-wrap: wrap;
+    border-right: 0;
+    border-bottom: 1px solid rgb(255 255 255 / 0.08);
+  }
+
+  .settings-nav-title {
+    width: 100%;
+  }
+}
+
+/* ---- Settings effects on the app shell ---- */
+
+.app-shell[data-theme="midnight"] {
+  background: #030308;
+}
+
+.app-shell[data-theme="midnight"] .server-bar,
+.app-shell[data-theme="midnight"] .right-rail,
+.app-shell[data-theme="midnight"] .right-panel,
+.app-shell[data-theme="midnight"] .server-right,
+.app-shell[data-theme="midnight"] .server-tabs,
+.app-shell[data-theme="midnight"] .chat-sidebar {
+  background: #07070f;
+}
+
+.app-shell[data-theme="midnight"] .user-bar,
+.app-shell[data-theme="midnight"] .voice-panel {
+  background: #0e0e1c;
+}
+
+.app-shell[data-theme="midnight"] .message-bubble {
+  background: #1a1a2e;
+}
+
+.app-shell[data-density="compact"] .message-list {
+  padding: 0.5rem 0.75rem;
+}
+
+.app-shell[data-density="compact"] .message-row {
+  margin-bottom: 0.15rem;
+}
+
+.app-shell[data-density="compact"] .message-bubble {
+  padding: 0.35rem 0.6rem;
+  border-radius: 0.5rem;
+}
+
+.app-shell[data-density="compact"] .message-sender {
+  margin-bottom: 0.05rem;
+  font-size: 0.65rem;
+}
+
+.app-shell[data-density="compact"] .message-stack {
+  max-width: min(50rem, 88%);
+}
+
+.message-bubble {
+  font-size: calc(1em * var(--chat-scale, 1));
+}
+
+.app-shell[data-hide-badges="true"] .unread-badge {
+  display: none;
+}
+
+.app-shell[data-reduced-motion="true"] *,
+.app-shell[data-reduced-motion="true"] *::before,
+.app-shell[data-reduced-motion="true"] *::after {
+  animation: none !important;
+  transition: none !important;
+}
+

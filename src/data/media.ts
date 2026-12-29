@@ -1,3 +1,5 @@
+import { settingsStore } from "./settings";
+
 export type MediaStatus = "idle" | "pending" | "live" | "denied" | "error";
 
 export interface MediaSnapshot {
@@ -148,7 +150,15 @@ const ensureMic = async (): Promise<boolean> => {
 
   emit({ mic: "pending", error: null });
   try {
-    const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+    const prefs = settingsStore.getSnapshot();
+    const stream = await navigator.mediaDevices.getUserMedia({
+      audio: {
+        ...(prefs.inputDeviceId ? { deviceId: { ideal: prefs.inputDeviceId } } : {}),
+        echoCancellation: prefs.echoCancellation,
+        noiseSuppression: prefs.noiseSuppression,
+        autoGainControl: prefs.autoGainControl,
+      },
+    });
     micStream = stream;
     setMicTracks(state.micEnabled);
     startMeter(stream);
@@ -172,8 +182,13 @@ const ensureCamera = async (): Promise<boolean> => {
 
   emit({ camera: "pending", error: null });
   try {
+    const prefs = settingsStore.getSnapshot();
     const stream = await navigator.mediaDevices.getUserMedia({
-      video: { width: { ideal: 1280 }, height: { ideal: 720 } },
+      video: {
+        ...(prefs.cameraDeviceId ? { deviceId: { ideal: prefs.cameraDeviceId } } : {}),
+        width: { ideal: 1280 },
+        height: { ideal: 720 },
+      },
     });
     cameraStream = stream;
     setCameraTracks(true);

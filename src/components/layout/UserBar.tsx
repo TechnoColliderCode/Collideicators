@@ -6,6 +6,7 @@ interface UserBarProps {
   user: User;
   onStatusChange: (status: PresenceStatus) => void;
   onActivityChange: (activity: string) => void;
+  onOpenSettings: () => void;
   onLogout: () => void;
 }
 
@@ -19,7 +20,13 @@ const STATUS_OPTIONS: { id: PresenceStatus; label: string }[] = [
 const statusLabel = (status: PresenceStatus) =>
   STATUS_OPTIONS.find((option) => option.id === status)?.label ?? "Online";
 
-export function UserBar({ user, onStatusChange, onActivityChange, onLogout }: UserBarProps) {
+export function UserBar({
+  user,
+  onStatusChange,
+  onActivityChange,
+  onOpenSettings,
+  onLogout,
+}: UserBarProps) {
   const [open, setOpen] = useState(false);
   const [activityDraft, setActivityDraft] = useState(user.activity ?? "");
   const containerRef = useRef<HTMLDivElement | null>(null);
@@ -144,7 +151,7 @@ export function UserBar({ user, onStatusChange, onActivityChange, onLogout }: Us
         </div>
       )}
 
-      <button type="button" className="icon-button" aria-label="Open settings">
+      <button type="button" className="icon-button" aria-label="Open settings" onClick={onOpenSettings}>
         <Settings aria-hidden="true" size={16} />
       </button>
     </div>
