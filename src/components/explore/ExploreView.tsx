@@ -15,6 +15,7 @@ import {
 } from "lucide-react";
 import { useMemo, useState } from "react";
 import type { FormEvent } from "react";
+import { MAX_MESSAGE_LENGTH } from "../../data/shared";
 import type { NewPostInput } from "../../data/localStore";
 import type { Community, Post, User } from "../../types";
 import { relativeTime } from "../../utils/date";
@@ -201,9 +202,9 @@ export function ExploreView({
               <textarea
                 id="post-content"
                 value={content}
-                onChange={(event) => setContent(event.target.value.slice(0, 4000))}
+                onChange={(event) => setContent(event.target.value.slice(0, MAX_MESSAGE_LENGTH))}
                 rows={3}
-                maxLength={4000}
+                maxLength={MAX_MESSAGE_LENGTH}
                 placeholder={`Share something, ${currentUser.fullName.split(" ")[0]}`}
               />
               {reshareOf && (

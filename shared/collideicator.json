@@ -1,0 +1,32 @@
+{
+  "appName": "Collideicator",
+  "maxMessageLength": 4000,
+  "settings": {
+    "theme": "dark",
+    "density": "cozy",
+    "chatScale": 1.0,
+    "reducedMotion": false,
+    "desktopNotifications": false,
+    "notificationSound": true,
+    "showUnreadBadges": true,
+    "hideNotificationPreview": false,
+    "hideActivity": false,
+    "echoCancellation": true,
+    "noiseSuppression": true,
+    "autoGainControl": true
+  },
+  "channels": [
+    { "name": "general", "topic": "Talk about Collideicator, builds and ideas." },
+    { "name": "lounge", "topic": "Off topic chat and links." },
+    { "name": "gaming-vc", "topic": "Drop in and play together." }
+  ],
+  "keybinds": [
+    { "keys": "Ctrl + Alt + 1", "action": "Focus the server list" },
+    { "keys": "Ctrl + Alt + 2", "action": "Focus channels or direct messages" },
+    { "keys": "Ctrl + Alt + 3", "action": "Focus messages" },
+    { "keys": "Ctrl + Alt + 4", "action": "Focus notifications and calendar" },
+    { "keys": "Ctrl + Alt + M", "action": "Focus the message box" },
+    { "keys": "Enter", "action": "Send a message" },
+    { "keys": "Escape", "action": "Close menus, dialogs and reply bars" }
+  ]
+}

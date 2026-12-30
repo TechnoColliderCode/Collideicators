@@ -14,6 +14,7 @@ import { useEffect, useRef, useState } from "react";
 import type { ReactNode } from "react";
 import { useSyncExternalStore } from "react";
 import { mediaStore } from "../../data/media";
+import { SHARED } from "../../data/shared";
 import { playNotificationSound, settingsStore } from "../../data/settings";
 import type { PresenceStatus, User } from "../../types";
 
@@ -54,15 +55,7 @@ const STATUS_LABEL: Record<PresenceStatus, string> = {
   offline: "Invisible",
 };
 
-const SHORTCUTS = [
-  { keys: "Ctrl + Alt + 1", action: "Focus the server list" },
-  { keys: "Ctrl + Alt + 2", action: "Focus channels or direct messages" },
-  { keys: "Ctrl + Alt + 3", action: "Focus messages" },
-  { keys: "Ctrl + Alt + 4", action: "Focus notifications and calendar" },
-  { keys: "Ctrl + Alt + M", action: "Focus the message box" },
-  { keys: "Enter", action: "Send a message" },
-  { keys: "Escape", action: "Close menus, dialogs and reply bars" },
-];
+const SHORTCUTS = SHARED.keybinds;
 
 function Toggle({
   label,

@@ -1,3 +1,4 @@
+import { MAX_MESSAGE_LENGTH } from "../../data/shared";
 import {
   AtSign,
   Bell,
@@ -631,10 +632,10 @@ export function MessageArea({
               id="message-composer"
               ref={inputRef}
               value={text}
-              onChange={(event) => updateText(event.target.value.slice(0, 4000), event.target.selectionStart ?? event.target.value.length)}
+              onChange={(event) => updateText(event.target.value.slice(0, MAX_MESSAGE_LENGTH), event.target.selectionStart ?? event.target.value.length)}
               onKeyDown={handleComposerKeyDown}
               rows={1}
-              maxLength={4000}
+              maxLength={MAX_MESSAGE_LENGTH}
               placeholder={`Message ${chatTitle}`}
               data-focus-target="composer"
             />

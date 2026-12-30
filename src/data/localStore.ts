@@ -1,3 +1,4 @@
+import { MAX_MESSAGE_LENGTH } from "./shared";
 import type {
   AppState,
   Channel,
@@ -42,7 +43,6 @@ export interface CallEvent {
 }
 
 export const MAX_GROUP_PARTICIPANTS = 30;
-const MAX_MESSAGE_LENGTH = 4000;
 const TOKEN_KEY = "collideicator_session_v1";
 const LEGACY_LOCAL_KEYS = ["gsc_state_v1", "gsc_auth_throttle"];
 

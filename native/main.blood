@@ -1,0 +1,593 @@
+namespace collideicator
+
+// Collideicator desktop app, written in Blood.
+// Version 0.1: a local window with servers, channels, a chat you can type in,
+// a member list and a Discord style settings window.
+// Shared defaults, channels, message limit and keybinds come from
+// ../shared/collideicator.json, the same file the web app reads.
+
+struct Palette {
+    bg: ui.Color
+    rail: ui.Color
+    sidebar: ui.Color
+    header: ui.Color
+    panel: ui.Color
+    border: ui.Color
+    text: ui.Color
+    muted: ui.Color
+    accent: ui.Color
+    accent_text: ui.Color
+    bubble: ui.Color
+}
+
+fn dark_palette() -> Palette {
+    Palette {
+        bg: ui.Color.from_rgb(0x31333du32, 1.0)
+        rail: ui.Color.from_rgb(0x1e1f26u32, 1.0)
+        sidebar: ui.Color.from_rgb(0x26272fu32, 1.0)
+        header: ui.Color.from_rgb(0x2b2d36u32, 1.0)
+        panel: ui.Color.from_rgb(0x2a2c35u32, 1.0)
+        border: ui.Color.from_rgb(0x3a3d49u32, 1.0)
+        text: ui.Color.from_rgb(0xf2f3f5u32, 1.0)
+        muted: ui.Color.from_rgb(0xa3a6afu32, 1.0)
+        accent: ui.Color.from_rgb(0x2dd4bfu32, 1.0)
+        accent_text: ui.Color.from_rgb(0x06231fu32, 1.0)
+        bubble: ui.Color.from_rgb(0x3a3d49u32, 1.0)
+    }
+}
+
+fn midnight_palette() -> Palette {
+    Palette {
+        bg: ui.Color.from_rgb(0x0d0d14u32, 1.0)
+        rail: ui.Color.from_rgb(0x07070du32, 1.0)
+        sidebar: ui.Color.from_rgb(0x10101au32, 1.0)
+        header: ui.Color.from_rgb(0x12121eu32, 1.0)
+        panel: ui.Color.from_rgb(0x14141fu32, 1.0)
+        border: ui.Color.from_rgb(0x22223au32, 1.0)
+        text: ui.Color.from_rgb(0xe8e8f4u32, 1.0)
+        muted: ui.Color.from_rgb(0x8b8ba8u32, 1.0)
+        accent: ui.Color.from_rgb(0x2dd4bfu32, 1.0)
+        accent_text: ui.Color.from_rgb(0x041a17u32, 1.0)
+        bubble: ui.Color.from_rgb(0x1a1a2au32, 1.0)
+    }
+}
+
+@derive(Copy, Eq)
+enum Section {
+    Account
+    Profiles
+    Privacy
+    Appearance
+    Notifications
+    Voice
+    Keybinds
+    Advanced
+}
+
+enum Msg {
+    Select(u64)
+    Draft(str)
+    Send
+    OpenSettings
+    CloseSettings
+    GoSection(Section)
+    UseTheme(bool)
+    ToggleMotion
+    ToggleSound
+    ToggleBadges
+    ToggleActivity
+    TogglePreviews
+    ResetSettings
+}
+
+@derive(std.Json)
+struct Channel {
+    name: str
+    topic: str
+}
+
+@derive(std.Json)
+struct Keybind {
+    keys: str
+    action: str
+}
+
+@derive(std.Json)
+struct SharedSettings {
+    theme: str
+    density: str
+    chatScale: f64
+    reducedMotion: bool
+    desktopNotifications: bool
+    notificationSound: bool
+    showUnreadBadges: bool
+    hideNotificationPreview: bool
+    hideActivity: bool
+    echoCancellation: bool
+    noiseSuppression: bool
+    autoGainControl: bool
+}
+
+@derive(std.Json)
+struct Config {
+    appName: str
+    maxMessageLength: u64
+    settings: SharedSettings
+    channels: Vec<Channel>
+    keybinds: Vec<Keybind>
+}
+
+struct Message {
+    id: u64
+    channel: u64
+    author: str
+    time: str
+    text: str
+}
+
+struct State {
+    channels: Vec<Channel>
+    messages: Vec<Message>
+    members: Vec<Member>
+    keybinds: Vec<Keybind>
+    max_message_length: u64
+    active: u64
+    draft: str
+    next_id: u64
+    settings_open: bool
+    section: Section
+    midnight: bool
+    reduced_motion: bool
+    sound: bool
+    badges: bool
+    show_activity: bool
+    hide_previews: bool
+}
+
+struct Member {
+    name: str
+    status: str
+    dot: ui.Color
+}
+
+fn default_config() -> Config {
+    let channels = Vec.new()
+    channels.push(Channel { name: "general", topic: "Talk about Collideicator, builds and ideas." })
+    channels.push(Channel { name: "lounge", topic: "Off topic chat and links." })
+    channels.push(Channel { name: "gaming-vc", topic: "Drop in and play together." })
+    let keybinds = Vec.new()
+    keybinds.push(Keybind { keys: "Ctrl + Alt + 1", action: "Focus the server list" })
+    keybinds.push(Keybind { keys: "Ctrl + Alt + 2", action: "Focus channels or direct messages" })
+    keybinds.push(Keybind { keys: "Ctrl + Alt + 3", action: "Focus messages" })
+    keybinds.push(Keybind { keys: "Ctrl + Alt + 4", action: "Focus notifications and calendar" })
+    keybinds.push(Keybind { keys: "Ctrl + Alt + M", action: "Focus the message box" })
+    keybinds.push(Keybind { keys: "Enter", action: "Send a message" })
+    keybinds.push(Keybind { keys: "Escape", action: "Close menus, dialogs and reply bars" })
+    Config {
+        appName: "Collideicator"
+        maxMessageLength: 4000
+        settings: SharedSettings {
+            theme: "dark"
+            density: "cozy"
+            chatScale: 1.0
+            reducedMotion: false
+            desktopNotifications: false
+            notificationSound: true
+            showUnreadBadges: true
+            hideNotificationPreview: false
+            hideActivity: false
+            echoCancellation: true
+            noiseSuppression: true
+            autoGainControl: true
+        }
+        channels: move channels
+        keybinds: move keybinds
+    }
+}
+
+fn read_config(path: str) -> Option<Config> needs { std.sys.Fs } {
+    try {
+        let text = std.sys.Fs.read_text(path)?
+        let cfg = std.json.decode<Config>(text)?
+        .Some(cfg)
+    } catch {
+        std.sys.IoError { .. } => .None
+        std.Malformed { .. } => .None
+        std.json.Bad { .. } => .None
+    }
+}
+
+fn load_config() -> Config needs { std.sys.Fs } {
+    let from_native = read_config("../shared/collideicator.json")
+    if from_native is .Some(cfg) {
+        return cfg
+    }
+    let from_root = read_config("shared/collideicator.json")
+    if from_root is .Some(cfg) {
+        return cfg
+    }
+    default_config()
+}
+
+fn initial_state(move cfg: Config) -> State {
+    let messages = Vec.new()
+    messages.push(Message { id: 1, channel: 0, author: "Bob", time: "Today at 09:12", text: "Morning! The native build opens a real window now." })
+    messages.push(Message { id: 2, channel: 0, author: "Carol", time: "Today at 09:14", text: "Nice. Does chat work yet?" })
+    messages.push(Message { id: 3, channel: 0, author: "Bob", time: "Today at 09:15", text: "Yes. Type below and press Send." })
+    messages.push(Message { id: 4, channel: 1, author: "Carol", time: "Today at 09:20", text: "This is the lounge channel." })
+    messages.push(Message { id: 5, channel: 2, author: "Bob", time: "Today at 09:31", text: "Voice rooms come in a later build." })
+
+    let members = Vec.new()
+    members.push(Member { name: "You", status: "Online", dot: ui.Color.from_rgb(0x22c55eu32, 1.0) })
+    members.push(Member { name: "Bob", status: "Playing Minecraft", dot: ui.Color.from_rgb(0x2dd4bfu32, 1.0) })
+    members.push(Member { name: "Carol", status: "Idle", dot: ui.Color.from_rgb(0xf59e0bu32, 1.0) })
+
+    let defaults = cfg.settings
+    State {
+        channels: move cfg.channels
+        messages: move messages
+        members: move members
+        keybinds: move cfg.keybinds
+        max_message_length: cfg.maxMessageLength
+        active: 0
+        draft: ""
+        next_id: 100
+        settings_open: false
+        section: Section.Account
+        midnight: defaults.theme == "midnight"
+        reduced_motion: defaults.reducedMotion
+        sound: defaults.notificationSound
+        badges: defaults.showUnreadBadges
+        show_activity: !defaults.hideActivity
+        hide_previews: defaults.hideNotificationPreview
+    }
+}
+
+fn section_name(section: Section) -> str {
+    match section {
+        .Account => "My Account"
+        .Profiles => "Profiles"
+        .Privacy => "Privacy & Safety"
+        .Appearance => "Appearance"
+        .Notifications => "Notifications"
+        .Voice => "Voice & Video"
+        .Keybinds => "Keybinds"
+        .Advanced => "Advanced"
+    }
+}
+
+fn send_draft(mut s: State) {
+    let text = s.draft.trim().clone()
+    if text.is_empty() || text.len() > s.max_message_length {
+        return
+    }
+    let id = s.next_id
+    s.next_id += 1
+    s.messages.push(Message { id: id, channel: s.active, author: "You", time: "Just now", text: move text })
+    s.draft = ""
+}
+
+fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
+    match move msg {
+        .Select(i) => {
+            if i < s.channels.len() {
+                s.active = i
+            }
+        }
+        .Draft(value) => s.draft = move value
+        .Send => send_draft(mut s)
+        .OpenSettings => s.settings_open = true
+        .CloseSettings => {
+            s.settings_open = false
+            s.section = Section.Account
+        }
+        .GoSection(sec) => s.section = sec
+        .UseTheme(on) => s.midnight = on
+        .ToggleMotion => s.reduced_motion = !s.reduced_motion
+        .ToggleSound => s.sound = !s.sound
+        .ToggleBadges => s.badges = !s.badges
+        .ToggleActivity => s.show_activity = !s.show_activity
+        .TogglePreviews => s.hide_previews = !s.hide_previews
+        .ResetSettings => {
+            s.midnight = false
+            s.reduced_motion = false
+            s.sound = true
+            s.badges = true
+            s.show_activity = true
+            s.hide_previews = false
+        }
+    }
+    move cmds
+}
+
+fn draw_avatar(mut v: ui.View<Msg>, key: str, letter: str, pal: Palette, size: f32) {
+    let st = v.style(ui.Style {
+        bg: .Some(pal.accent)
+        radius: size * 0.5
+        corners: ui.CornerShape.Circle
+    })
+    let t = v.style(ui.Style { color: .Some(pal.accent_text) })
+    v.col(key, ui.Box { w: .Fixed { pt: size }, h: .Fixed { pt: size }, align: .Center, justify: .Center, style: st }) { mut v =>
+        v.text("letter", letter, t)
+    }
+}
+
+fn draw_rail(mut v: ui.View<Msg>, pal: Palette) {
+    let st = v.style(ui.Style { bg: .Some(pal.rail), pad: ui.Insets.xy(10.0, 14.0) })
+    v.col("rail", ui.Box { w: .Fixed { pt: 68.0 }, h: .Fill, gap: 10.0, align: .Center, style: st }) { mut v =>
+        let tile = v.style(ui.Style {
+            bg: .Some(pal.accent)
+            radius: 16.0
+            hover_bg: .Some(ui.Color.from_rgb(0x5eeadu32, 1.0))
+            pressed_bg: .Some(ui.Color.from_rgb(0x14b8a6u32, 1.0))
+        })
+        let tile_text = v.style(ui.Style { color: .Some(pal.accent_text) })
+        v.col("server", ui.Box { w: .Fixed { pt: 48.0 }, h: .Fixed { pt: 48.0 }, align: .Center, justify: .Center, style: tile }) { mut v =>
+            v.text("mark", "C", tile_text)
+        }
+        let line = v.style(ui.Style { bg: .Some(pal.border) })
+        v.rect("divider", ui.Box { w: .Fixed { pt: 32.0 }, h: .Fixed { pt: 2.0 }, style: line })
+        let hint = v.style(ui.Style { color: .Some(pal.muted), text_align: .Some(ui.TextAlign.Center) })
+        v.text("rail-hint", "Native build", hint)
+    }
+}
+
+fn draw_channels(s: State, mut v: ui.View<Msg>, pal: Palette) {
+    let st = v.style(ui.Style { bg: .Some(pal.sidebar), pad: ui.Insets.all(10.0) })
+    let title = v.style(ui.Style { color: .Some(pal.text) })
+    let muted = v.style(ui.Style { color: .Some(pal.muted) })
+    let row_base = ui.Style {
+        pad: ui.Insets.xy(10.0, 7.0)
+        radius: 6.0
+        bg: .Some(pal.sidebar)
+        hover_bg: .Some(ui.Color.over_srgb(pal.sidebar, pal.text, 0.08))
+        pressed_bg: .Some(ui.Color.over_srgb(pal.sidebar, pal.text, 0.14))
+    }
+    let row_active = ui.Style {
+        pad: ui.Insets.xy(10.0, 7.0)
+        radius: 6.0
+        bg: .Some(ui.Color.over_srgb(pal.sidebar, pal.text, 0.12))
+        color: .Some(pal.text)
+    }
+    let row_text = v.style(ui.Style { color: .Some(pal.muted) })
+    let row_text_on = v.style(ui.Style { color: .Some(pal.text) })
+    v.col("channels", ui.Box { w: .Fixed { pt: 230.0 }, h: .Fill, gap: 4.0, style: st }) { mut v =>
+        v.text("server-name", "Collideicator VC Test", title)
+        v.text("server-kind", "Local desktop app", muted)
+        v.spacer("gap1", .Fill, .Fixed { pt: 8.0 })
+        v.text("text-head", "TEXT CHANNELS", muted)
+        for i in 0..s.channels.len() {
+            let ch = s.channels[i]
+            let is_active = i == s.active
+            let st_row = if is_active { row_active } else { row_base }
+            let st_id = v.style(st_row)
+            v.row_ix(i, ui.Box { align: .Center, gap: 8.0, style: st_id }) { mut v =>
+                v.on_click(.Select(i))
+                let ink = if is_active { row_text_on } else { row_text }
+                v.text("hash", "#", ink)
+                v.text("name", ch.name, ink)
+            }
+        }
+        v.spacer("grow", .Fill, .Fill)
+        let bar = v.style(ui.Style { bg: .Some(pal.rail), pad: ui.Insets.all(8.0), radius: 8.0 })
+        v.row("user-bar", ui.Box { align: .Center, gap: 8.0, style: bar }) { mut v =>
+            draw_avatar(mut v, "me-avatar", "Y", pal, 32.0)
+            let user_col = v.style(ui.Style { color: .Some(pal.text) })
+            v.col("me-text", ui.Box { w: .Fill, gap: 0.0 }) { mut v =>
+                v.text("me-name", "You", user_col)
+                v.text("me-status", "Online", muted)
+            }
+            v.button("settings", "Settings", .OpenSettings)
+        }
+    }
+}
+
+fn draw_chat(s: State, mut v: ui.View<Msg>, pal: Palette) {
+    let ch = s.channels[s.active]
+    let head = v.style(ui.Style { bg: .Some(pal.header), pad: ui.Insets.xy(16.0, 12.0) })
+    let title = v.style(ui.Style { color: .Some(pal.text) })
+    let muted = v.style(ui.Style { color: .Some(pal.muted) })
+    let body = v.style(ui.Style { bg: .Some(pal.bg), pad: ui.Insets.all(16.0) })
+    let author = v.style(ui.Style { color: .Some(pal.text) })
+    let time_style = v.style(ui.Style { color: .Some(pal.muted) })
+    v.col("chat", ui.Box { w: .Fill, h: .Fill, gap: 0.0 }) { mut v =>
+        v.row("chat-header", ui.Box { align: .Center, gap: 8.0, style: head }) { mut v =>
+            v.text("chan-hash", "#", muted)
+            v.text("chan-name", ch.name, title)
+            v.text("chan-topic", ch.topic, muted)
+        }
+        v.scroll("messages", ui.Box { w: .Fill, h: .Fill, gap: 10.0, style: body }) { mut v =>
+            for m in s.messages {
+                if m.channel == s.active {
+                    v.col_ix(m.id, ui.Box { w: .Fill, gap: 2.0 }) { mut v =>
+                        v.row("meta", ui.Box { align: .Center, gap: 8.0 }) { mut v =>
+                            v.text("author", m.author, author)
+                            v.text("time", m.time, time_style)
+                        }
+                        v.text("text", m.text, author)
+                    }
+                }
+            }
+        }
+        let composer = v.style(ui.Style { bg: .Some(pal.header), pad: ui.Insets.all(12.0) })
+        let field_style = v.style(ui.Style {
+            bg: .Some(pal.bubble)
+            color: .Some(pal.text)
+            pad: ui.Insets.xy(12.0, 8.0)
+            radius: 8.0
+            border_w: 1.0
+            border: .Some(pal.border)
+        })
+        let send_style = v.style(ui.Style {
+            bg: .Some(pal.accent)
+            color: .Some(pal.accent_text)
+            pad: ui.Insets.xy(16.0, 8.0)
+            radius: 8.0
+            hover_bg: .Some(ui.Color.over_srgb(pal.accent, pal.text, 0.15))
+        })
+        v.row("composer", ui.Box { align: .Center, gap: 10.0, style: composer }) { mut v =>
+            v.field("draft", "Message #${ch.name}", s.draft, ui.FieldSpec { w: .Fill, h: .Fixed { pt: 38.0 }, style: field_style }) { move value => .Draft(move value) }
+            v.button_styled("send", "Send", send_style, .Send)
+        }
+    }
+}
+
+fn draw_members(s: State, mut v: ui.View<Msg>, pal: Palette) {
+    let st = v.style(ui.Style { bg: .Some(pal.panel), pad: ui.Insets.all(12.0) })
+    let title = v.style(ui.Style { color: .Some(pal.muted) })
+    let name = v.style(ui.Style { color: .Some(pal.text) })
+    let muted = v.style(ui.Style { color: .Some(pal.muted) })
+    v.col("members", ui.Box { w: .Fixed { pt: 210.0 }, h: .Fill, gap: 8.0, style: st }) { mut v =>
+        v.text("members-title", "MEMBERS — ${s.members.len()}", title)
+        for i in 0..s.members.len() {
+            let m = s.members[i]
+            let dot_style = v.style(ui.Style { bg: .Some(m.dot), radius: 4.0, corners: ui.CornerShape.Circle })
+            v.row_ix(i, ui.Box { align: .Center, gap: 8.0, pad: ui.Insets.xy(4.0, 4.0) }) { mut v =>
+                v.rect("dot", ui.Box { w: .Fixed { pt: 8.0 }, h: .Fixed { pt: 8.0 }, style: dot_style })
+                v.col("who", ui.Box { gap: 0.0 }) { mut v =>
+                    v.text("m-name", m.name, name)
+                    v.text("m-status", m.status, muted)
+                }
+            }
+        }
+    }
+}
+
+fn draw_settings(s: State, mut v: ui.View<Msg>, pal: Palette) {
+    let dim = v.style(ui.Style { overlay: true, bg: .Some(ui.Color.from_rgb(0x000000u32, 0.6)) })
+    let dialog = v.style(ui.Style { bg: .Some(pal.panel), radius: 10.0, border_w: 1.0, border: .Some(pal.border) })
+    let nav_style = v.style(ui.Style { bg: .Some(pal.rail), pad: ui.Insets.all(12.0) })
+    let content_style = v.style(ui.Style { bg: .Some(pal.panel), pad: ui.Insets.all(20.0) })
+    let heading = v.style(ui.Style { color: .Some(pal.text) })
+    let muted = v.style(ui.Style { color: .Some(pal.muted) })
+    let body = v.style(ui.Style { color: .Some(pal.text) })
+    v.row("settings-overlay", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center, style: dim }) { mut v =>
+        v.row("settings-dialog", ui.Box { w: .Fixed { pt: 760.0 }, h: .Fixed { pt: 520.0 }, gap: 0.0, style: dialog }) { mut v =>
+            v.col("settings-nav", ui.Box { w: .Fixed { pt: 200.0 }, h: .Fill, gap: 2.0, style: nav_style }) { mut v =>
+                v.text("nav-title", "USER SETTINGS", muted)
+                v.spacer("nav-gap", .Fill, .Fixed { pt: 6.0 })
+                let nav_base = v.style(ui.Style {
+                    pad: ui.Insets.xy(10.0, 7.0)
+                    radius: 6.0
+                    bg: .Some(pal.rail)
+                    hover_bg: .Some(ui.Color.over_srgb(pal.rail, pal.text, 0.08))
+                })
+                let nav_on = v.style(ui.Style {
+                    pad: ui.Insets.xy(10.0, 7.0)
+                    radius: 6.0
+                    bg: .Some(ui.Color.over_srgb(pal.rail, pal.text, 0.14))
+                })
+                let nav_text = v.style(ui.Style { color: .Some(pal.muted) })
+                let nav_text_on = v.style(ui.Style { color: .Some(pal.text) })
+                let sections = [Section.Account, Section.Profiles, Section.Privacy, Section.Appearance, Section.Notifications, Section.Voice, Section.Keybinds, Section.Advanced]
+                for i in 0..sections.len() {
+                    let sec = sections[i]
+                    let selected = sec == s.section
+                    let st_row = if selected { nav_on } else { nav_base }
+                    let ink = if selected { nav_text_on } else { nav_text }
+                    v.row_ix(i, ui.Box { align: .Center, style: st_row }) { mut v =>
+                        v.on_click(.GoSection(sec))
+                        v.text("label", section_name(sec), ink)
+                    }
+                }
+            }
+            v.col("settings-content", ui.Box { w: .Fill, h: .Fill, gap: 10.0, pad: ui.Insets.all(20.0), style: content_style }) { mut v =>
+                v.row("settings-head", ui.Box { align: .Center, gap: 8.0 }) { mut v =>
+                    v.text("heading", section_name(s.section), heading)
+                    v.spacer("head-grow", .Fill, .Fixed { pt: 1.0 })
+                    v.button("close", "Close", .CloseSettings)
+                }
+                match s.section {
+                    .Account => {
+                        v.text("acct-1", "Signed in as You", body)
+                        v.text("acct-2", "Local desktop profile. No account server is connected yet.", muted)
+                    }
+                    .Profiles => {
+                        let card = v.style(ui.Style { bg: .Some(pal.bg), pad: ui.Insets.all(14.0), radius: 8.0 })
+                        v.col("profile-card", ui.Box { gap: 8.0, style: card }) { mut v =>
+                            v.text("p-title", "Profile preview", muted)
+                            v.text("p-name", "You", body)
+                            v.text("p-activity", "Playing Minecraft", body)
+                            v.text("p-note", "This is how other people see you in servers and chats.", muted)
+                        }
+                    }
+                    .Privacy => {
+                        ui.kit.switch(mut v, "activity", "Show my activity to other people", s.show_activity, .ToggleActivity, .Dark)
+                        ui.kit.switch(mut v, "preview", "Hide message previews in notifications", s.hide_previews, .TogglePreviews, .Dark)
+                        v.text("privacy-note", "Collideicator is a prototype. Do not share passwords or private secrets in chats.", muted)
+                    }
+                    .Appearance => {
+                        ui.kit.switch(mut v, "midnight", "Midnight theme", s.midnight, .UseTheme(!s.midnight), .Dark)
+                        ui.kit.switch(mut v, "motion", "Reduced motion", s.reduced_motion, .ToggleMotion, .Dark)
+                        v.text("appearance-note", "The theme changes the window colors right away.", muted)
+                    }
+                    .Notifications => {
+                        ui.kit.switch(mut v, "sound", "Message sounds", s.sound, .ToggleSound, .Dark)
+                        ui.kit.switch(mut v, "badges", "Unread badges", s.badges, .ToggleBadges, .Dark)
+                        v.text("notif-note", "Sounds and badges come with the next builds.", muted)
+                    }
+                    .Voice => {
+                        v.text("voice-1", "Microphone: System default", body)
+                        v.text("voice-2", "Voice and video rooms are not part of the Blood build yet.", muted)
+                    }
+                    .Keybinds => {
+                        for i in 0..s.keybinds.len() {
+                            let kb = s.keybinds[i]
+                            v.row_ix(i, ui.Box { align: .Center, gap: 8.0 }) { mut v =>
+                                v.text("action", kb.action, body)
+                                v.spacer("gap", .Fill, .Fixed { pt: 1.0 })
+                                v.text("keys", kb.keys, muted)
+                            }
+                        }
+                        v.text("keys-note", "These shortcuts match the web app. The Blood build uses the Send button and Escape close for now.", muted)
+                    }
+                    .Advanced => {
+                        v.text("adv-1", "Collideicator native 0.1.0", body)
+                        v.text("adv-2", "Built with Blood. Data stays on this computer.", muted)
+                        v.button("reset", "Reset settings to defaults", .ResetSettings)
+                    }
+                }
+                v.spacer("content-grow", .Fill, .Fill)
+                v.text("footer", "Collideicator desktop settings", muted)
+            }
+        }
+    }
+}
+
+fn draw(s: State, mut v: ui.View<Msg>) {
+    let pal = if s.midnight { midnight_palette() } else { dark_palette() }
+    let root = v.style(ui.Style { bg: .Some(pal.bg) })
+    v.stack("root", ui.Box { w: .Fill, h: .Fill, style: root }) { mut v =>
+        v.row("main", ui.Box { w: .Fill, h: .Fill, gap: 0.0 }) { mut v =>
+            draw_rail(mut v, pal)
+            draw_channels(s, mut v, pal)
+            draw_chat(s, mut v, pal)
+            draw_members(s, mut v, pal)
+        }
+        if s.settings_open {
+            draw_settings(s, mut v, pal)
+        }
+        v.key(ui.KeyIn.Escape, ui.Mods {}, .CloseSettings)
+    }
+}
+
+pub fn main() -> u8 {
+    provide { ui.WindowHost } {
+        provide { std.sys.Host } {
+            let cfg = load_config()
+            ui.run("Collideicator", 1120.0, 720.0, initial_state(move cfg), draw, on)
+        }
+    }
+}
+
+test "shared config loads from the web app file" {
+    provide { std.sys.Host } {
+        assert read_config("../shared/collideicator.json").is_some()
+        let cfg = load_config()
+        assert cfg.maxMessageLength == 4000u64
+        assert cfg.channels.len() == 3u64
+        assert cfg.channels[0].name == "general"
+        assert cfg.keybinds.len() == 7u64
+        assert cfg.settings.theme == "dark"
+    }
+}

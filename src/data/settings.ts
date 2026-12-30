@@ -1,3 +1,5 @@
+import shared from "../../shared/collideicator.json";
+
 export type MessageDensity = "cozy" | "compact";
 export type ThemeChoice = "dark" | "midnight";
 
@@ -25,21 +27,21 @@ export interface AppSettings {
 }
 
 export const DEFAULT_SETTINGS: AppSettings = {
-  theme: "dark",
-  density: "cozy",
-  chatScale: 1,
-  reducedMotion: false,
-  desktopNotifications: false,
-  notificationSound: true,
-  showUnreadBadges: true,
-  hideNotificationPreview: false,
-  hideActivity: false,
+  theme: shared.settings.theme === "midnight" ? "midnight" : "dark",
+  density: shared.settings.density === "compact" ? "compact" : "cozy",
+  chatScale: shared.settings.chatScale,
+  reducedMotion: shared.settings.reducedMotion,
+  desktopNotifications: shared.settings.desktopNotifications,
+  notificationSound: shared.settings.notificationSound,
+  showUnreadBadges: shared.settings.showUnreadBadges,
+  hideNotificationPreview: shared.settings.hideNotificationPreview,
+  hideActivity: shared.settings.hideActivity,
   hiddenActivity: "",
   inputDeviceId: "",
   cameraDeviceId: "",
-  echoCancellation: true,
-  noiseSuppression: true,
-  autoGainControl: true,
+  echoCancellation: shared.settings.echoCancellation,
+  noiseSuppression: shared.settings.noiseSuppression,
+  autoGainControl: shared.settings.autoGainControl,
 };
 
 const STORAGE_KEY = "collideicator_settings_v1";

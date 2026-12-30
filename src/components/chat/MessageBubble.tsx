@@ -1,6 +1,7 @@
 import { Check, CheckCheck } from "lucide-react";
 import { forwardRef, useState } from "react";
 import type { KeyboardEvent } from "react";
+import { MAX_MESSAGE_LENGTH } from "../../data/shared";
 import type { Message, MessageStatus, User } from "../../types";
 import { deriveMessageStatus } from "../../utils/chat";
 import { formatTime } from "../../utils/date";
@@ -72,7 +73,7 @@ export const MessageBubble = forwardRef<HTMLDivElement, MessageBubbleProps>(func
   };
 
   const saveEdit = () => {
-    const next = draft.trim().slice(0, 4000);
+    const next = draft.trim().slice(0, MAX_MESSAGE_LENGTH);
     if (next && next !== message.content) {
       onEdit(message.id, next);
     }
