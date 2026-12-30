@@ -1,10 +1,10 @@
 namespace collideicator
 
 // Collideicator desktop app, written in Blood.
-// Version 0.1: a local window with servers, channels, a chat you can type in,
-// a member list and a Discord style settings window.
-// Shared defaults, channels, message limit and keybinds come from
-// ../shared/collideicator.json, the same file the web app reads.
+// Version 0.2: signs in to the real Collideicator server. It shows your
+// servers, channels, members and messages from the same API the web app uses,
+// and sends messages to the same backend. Shared defaults, message limit,
+// channels and keybinds come from ../shared/collideicator.json.
 
 struct Palette {
     bg: ui.Color
@@ -18,6 +18,7 @@ struct Palette {
     accent: ui.Color
     accent_text: ui.Color
     bubble: ui.Color
+    error: ui.Color
 }
 
 fn dark_palette() -> Palette {
@@ -33,6 +34,7 @@ fn dark_palette() -> Palette {
         accent: ui.Color.from_rgb(0x2dd4bfu32, 1.0)
         accent_text: ui.Color.from_rgb(0x06231fu32, 1.0)
         bubble: ui.Color.from_rgb(0x3a3d49u32, 1.0)
+        error: ui.Color.from_rgb(0xf87171u32, 1.0)
     }
 }
 
@@ -49,6 +51,7 @@ fn midnight_palette() -> Palette {
         accent: ui.Color.from_rgb(0x2dd4bfu32, 1.0)
         accent_text: ui.Color.from_rgb(0x041a17u32, 1.0)
         bubble: ui.Color.from_rgb(0x1a1a2au32, 1.0)
+        error: ui.Color.from_rgb(0xf87171u32, 1.0)
     }
 }
 
@@ -65,7 +68,16 @@ enum Section {
 }
 
 enum Msg {
-    Select(u64)
+    LoginId(str)
+    LoginPassword(str)
+    RegUsername(str)
+    RegEmail(str)
+    ToggleRegister
+    SubmitAuth
+    Logout
+    Refresh
+    SelectServer(u64)
+    SelectChannel(str)
     Draft(str)
     Send
     OpenSettings
@@ -111,29 +123,123 @@ struct SharedSettings {
 @derive(std.Json)
 struct Config {
     appName: str
+    apiBaseUrl: str = "http://127.0.0.1:8787"
     maxMessageLength: u64
     settings: SharedSettings
     channels: Vec<Channel>
     keybinds: Vec<Keybind>
 }
 
-struct Message {
-    id: u64
-    channel: u64
-    author: str
-    time: str
-    text: str
+// ------------------------------------------------------------------ API types
+
+@derive(std.Json)
+struct AuthBody {
+    identifier: str = ""
+    username: str = ""
+    email: str = ""
+    password: str = ""
 }
 
+@derive(std.Json)
+struct AuthReply {
+    ok: bool = false
+    userId: str = ""
+    token: str = ""
+    error: str = ""
+}
+
+@derive(std.Json)
+struct ErrorReply {
+    error: str = ""
+}
+
+@derive(std.Json)
+struct ApiUser {
+    id: str
+    fullName: str = ""
+    email: str = ""
+    status: str = "online"
+}
+
+@derive(std.Json)
+struct ApiServer {
+    id: str
+    name: str
+    color: str = ""
+    ownerId: str = ""
+    memberIds: Vec<str> = []
+    inviteCode: str = ""
+}
+
+@derive(std.Json)
+struct ApiChannel {
+    id: str
+    serverId: str
+    name: str
+    type: str = "voice"
+    participantCount: u64 = 0
+    maxParticipants: u64 = 0
+}
+
+@derive(std.Json)
+struct ApiMessage {
+    id: str
+    content: str = ""
+    senderId: str = ""
+    senderName: str = ""
+    type: str = "text"
+    channelId: Option<str> = .None
+    conversationId: Option<str> = .None
+    createdAt: str = ""
+    unsent: bool = false
+}
+
+@derive(std.Json)
+struct ApiState {
+    currentUserId: str = ""
+    users: Vec<ApiUser> = []
+    servers: Vec<ApiServer> = []
+    channels: Vec<ApiChannel> = []
+    messages: Vec<ApiMessage> = []
+}
+
+@derive(std.Json)
+struct SendTarget {
+    kind: str
+    id: str
+}
+
+@derive(std.Json)
+struct SendBody {
+    target: SendTarget
+    content: str
+    type: str
+}
+
+// ------------------------------------------------------------------ state
+
 struct State {
-    channels: Vec<Channel>
-    messages: Vec<Message>
-    members: Vec<Member>
+    api_base: str
+    users: Vec<ApiUser>
+    servers: Vec<ApiServer>
+    channels: Vec<ApiChannel>
+    messages: Vec<ApiMessage>
     keybinds: Vec<Keybind>
     max_message_length: u64
-    active: u64
+    token: str
+    me_id: str
+    me_name: str
+    me_email: str
+    identifier: str
+    password: str
+    reg_username: str
+    reg_email: str
+    register_mode: bool
+    auth_error: str
+    chat_error: str
+    active_server: u64
+    active_channel_id: str
     draft: str
-    next_id: u64
     settings_open: bool
     section: Section
     midnight: bool
@@ -142,12 +248,6 @@ struct State {
     badges: bool
     show_activity: bool
     hide_previews: bool
-}
-
-struct Member {
-    name: str
-    status: str
-    dot: ui.Color
 }
 
 fn default_config() -> Config {
@@ -165,6 +265,7 @@ fn default_config() -> Config {
     keybinds.push(Keybind { keys: "Escape", action: "Close menus, dialogs and reply bars" })
     Config {
         appName: "Collideicator"
+        apiBaseUrl: "http://127.0.0.1:8787"
         maxMessageLength: 4000
         settings: SharedSettings {
             theme: "dark"
@@ -210,28 +311,29 @@ fn load_config() -> Config needs { std.sys.Fs } {
 }
 
 fn initial_state(move cfg: Config) -> State {
-    let messages = Vec.new()
-    messages.push(Message { id: 1, channel: 0, author: "Bob", time: "Today at 09:12", text: "Morning! The native build opens a real window now." })
-    messages.push(Message { id: 2, channel: 0, author: "Carol", time: "Today at 09:14", text: "Nice. Does chat work yet?" })
-    messages.push(Message { id: 3, channel: 0, author: "Bob", time: "Today at 09:15", text: "Yes. Type below and press Send." })
-    messages.push(Message { id: 4, channel: 1, author: "Carol", time: "Today at 09:20", text: "This is the lounge channel." })
-    messages.push(Message { id: 5, channel: 2, author: "Bob", time: "Today at 09:31", text: "Voice rooms come in a later build." })
-
-    let members = Vec.new()
-    members.push(Member { name: "You", status: "Online", dot: ui.Color.from_rgb(0x22c55eu32, 1.0) })
-    members.push(Member { name: "Bob", status: "Playing Minecraft", dot: ui.Color.from_rgb(0x2dd4bfu32, 1.0) })
-    members.push(Member { name: "Carol", status: "Idle", dot: ui.Color.from_rgb(0xf59e0bu32, 1.0) })
-
     let defaults = cfg.settings
     State {
-        channels: move cfg.channels
-        messages: move messages
-        members: move members
+        api_base: cfg.apiBaseUrl.clone()
+        users: []
+        servers: []
+        channels: []
+        messages: []
         keybinds: move cfg.keybinds
         max_message_length: cfg.maxMessageLength
-        active: 0
+        token: ""
+        me_id: ""
+        me_name: ""
+        me_email: ""
+        identifier: ""
+        password: ""
+        reg_username: ""
+        reg_email: ""
+        register_mode: false
+        auth_error: ""
+        chat_error: ""
+        active_server: 0
+        active_channel_id: ""
         draft: ""
-        next_id: 100
         settings_open: false
         section: Section.Account
         midnight: defaults.theme == "midnight"
@@ -243,36 +345,333 @@ fn initial_state(move cfg: Config) -> State {
     }
 }
 
-fn section_name(section: Section) -> str {
-    match section {
-        .Account => "My Account"
-        .Profiles => "Profiles"
-        .Privacy => "Privacy & Safety"
-        .Appearance => "Appearance"
-        .Notifications => "Notifications"
-        .Voice => "Voice & Video"
-        .Keybinds => "Keybinds"
-        .Advanced => "Advanced"
+// ------------------------------------------------------------------ server API
+
+fn api_auth(base: str, path: str, body_text: str) -> AuthReply needs { http.Client } {
+    try {
+        let req = http.ClientRequest.post("${base}${path}")
+            .with_json_body(body_text)
+            .with_timeout(http.ClientTimeout { total_ms: 8_000 })
+        let resp = http.Client.execute(req)?
+        let text = resp.text() ?? ""
+        let reply = std.json.decode<AuthReply>(text) ?? AuthReply {}
+        if resp.is_ok() && reply.ok {
+            reply
+        } else {
+            AuthReply {
+                ok: false
+                error: if reply.error.is_empty() { "Request failed." } else { reply.error }
+            }
+        }
+    } catch {
+        _ => AuthReply { ok: false, error: "Cannot reach the server. Is it running?" }
     }
 }
 
-fn send_draft(mut s: State) {
+fn api_state(base: str, token: str) -> Option<ApiState> needs { http.Client } {
+    try {
+        let req = http.ClientRequest.get("${base}/api/state")
+            .with_bearer(token)?
+            .with_timeout(http.ClientTimeout { total_ms: 8_000 })
+            .with_max_response_bytes(4u64 * 1024u64 * 1024u64)
+        let resp = http.Client.execute(req)?
+        let text = resp.text() ?? ""
+        if resp.is_ok() {
+            let st = std.json.decode<ApiState>(text)?
+            .Some(st)
+        } else {
+            .None
+        }
+    } catch {
+        _ => .None
+    }
+}
+
+fn api_send(base: str, token: str, channel_id: str, content: str) -> str needs { http.Client } {
+    try {
+        let body = SendBody {
+            target: SendTarget { kind: "channel", id: channel_id.clone() }
+            content: content.clone()
+            type: "text"
+        }
+        let json = std.json.encode(body)
+        let req = http.ClientRequest.post("${base}/api/messages")
+            .with_bearer(token)?
+            .with_json_body(json)
+            .with_timeout(http.ClientTimeout { total_ms: 8_000 })
+        let resp = http.Client.execute(req)?
+        if resp.is_ok() {
+            ""
+        } else {
+            let text = resp.text() ?? ""
+            let e = std.json.decode<ErrorReply>(text) ?? ErrorReply {}
+            if e.error.is_empty() { "Could not send the message." } else { e.error }
+        }
+    } catch {
+        _ => "Cannot reach the server."
+    }
+}
+
+fn api_logout(base: str, token: str) needs { http.Client } {
+    try {
+        let req = http.ClientRequest.post("${base}/api/auth/logout")
+            .with_bearer(token)?
+            .with_timeout(http.ClientTimeout { total_ms: 5_000 })
+        let _ = http.Client.execute(req)?
+    } catch {
+        _ => {}
+    }
+}
+
+// ------------------------------------------------------------------ state helpers
+
+fn channel_index(s: State, id: str) -> Option<u64> {
+    for i in 0..s.channels.len() {
+        if s.channels[i].id == id {
+            return .Some(i)
+        }
+    }
+    .None
+}
+
+fn user_index(s: State, id: str) -> Option<u64> {
+    for i in 0..s.users.len() {
+        if s.users[i].id == id {
+            return .Some(i)
+        }
+    }
+    .None
+}
+
+fn member_name(s: State, id: str) -> str {
+    let ix = user_index(s, id)
+    if ix is .Some(i) {
+        s.users[i].fullName.clone()
+    } else {
+        "Unknown"
+    }
+}
+
+fn member_email(s: State, id: str) -> str {
+    let ix = user_index(s, id)
+    if ix is .Some(i) {
+        s.users[i].email.clone()
+    } else {
+        ""
+    }
+}
+
+fn status_label(raw: str) -> str {
+    if raw == "online" {
+        "Online"
+    } else if raw == "idle" {
+        "Idle"
+    } else if raw == "dnd" {
+        "Do not disturb"
+    } else if raw == "offline" {
+        "Invisible"
+    } else if raw.is_empty() {
+        "Online"
+    } else {
+        raw.clone()
+    }
+}
+
+fn member_status(s: State, id: str) -> str {
+    let ix = user_index(s, id)
+    if ix is .Some(i) {
+        status_label(s.users[i].status)
+    } else {
+        "Offline"
+    }
+}
+
+fn status_color(s: State, id: str) -> ui.Color {
+    let ix = user_index(s, id)
+    if ix is .Some(i) {
+        let status = s.users[i].status
+        if status == "online" {
+            ui.Color.from_rgb(0x22c55eu32, 1.0)
+        } else if status == "idle" {
+            ui.Color.from_rgb(0xf59e0bu32, 1.0)
+        } else if status == "dnd" {
+            ui.Color.from_rgb(0xef4444u32, 1.0)
+        } else {
+            ui.Color.from_rgb(0x71717au32, 1.0)
+        }
+    } else {
+        ui.Color.from_rgb(0x71717au32, 1.0)
+    }
+}
+
+fn server_initial(name: str) -> str {
+    if name.len() > 0u64 && name.byte(0) < 128u8 {
+        name[0..1].clone()
+    } else {
+        "#"
+    }
+}
+
+fn time_short(iso: str) -> str {
+    if iso.len() >= 16u64 {
+        iso[11..16].clone()
+    } else {
+        ""
+    }
+}
+
+fn message_in_channel(m: ApiMessage, channel_id: str) -> bool {
+    if channel_id.is_empty() {
+        return false
+    }
+    if m.channelId is .Some(cid) {
+        cid == channel_id
+    } else {
+        false
+    }
+}
+
+fn pick_first_channel(mut s: State) {
+    s.active_channel_id = ""
+    if s.active_server < s.servers.len() {
+        for i in 0..s.channels.len() {
+            if s.channels[i].serverId == s.servers[s.active_server].id {
+                s.active_channel_id = s.channels[i].id.clone()
+                break
+            }
+        }
+    }
+}
+
+fn apply_state(mut s: State, move st: ApiState) {
+    s.me_id = st.currentUserId.clone()
+    s.users = move st.users
+    s.servers = move st.servers
+    s.channels = move st.channels
+    s.messages = move st.messages
+    if s.active_server >= s.servers.len() {
+        s.active_server = 0
+    }
+    s.me_name = member_name(s, s.me_id)
+    s.me_email = member_email(s, s.me_id)
+    s.chat_error = ""
+    if s.servers.len() == 0u64 {
+        s.active_channel_id = ""
+        return
+    }
+    let keep = channel_index(s, s.active_channel_id)
+    if keep is .Some(ix) {
+        if s.channels[ix].serverId == s.servers[s.active_server].id {
+            return
+        }
+    }
+    pick_first_channel(mut s)
+}
+
+fn reload_state(mut s: State) needs { http.Client } {
+    let loaded = api_state(s.api_base, s.token)
+    if loaded is .Some(st) {
+        apply_state(mut s, move st)
+    } else {
+        s.chat_error = "Could not load your data. Check the server and press Refresh."
+    }
+}
+
+fn apply_auth(mut s: State, move reply: AuthReply) needs { http.Client } {
+    if reply.ok {
+        s.token = move reply.token
+        s.password = ""
+        s.auth_error = ""
+        s.active_channel_id = ""
+        s.active_server = 0
+        reload_state(mut s)
+    } else {
+        s.auth_error = move reply.error
+    }
+}
+
+fn submit_auth(mut s: State) needs { http.Client } {
+    s.auth_error = ""
+    if s.register_mode {
+        let body = AuthBody {
+            username: s.reg_username.clone()
+            email: s.reg_email.clone()
+            password: s.password.clone()
+        }
+        let text = std.json.encode(body)
+        let reply = api_auth(s.api_base, "/api/auth/register", text)
+        apply_auth(mut s, move reply)
+    } else {
+        let body = AuthBody {
+            identifier: s.identifier.clone()
+            password: s.password.clone()
+        }
+        let text = std.json.encode(body)
+        let reply = api_auth(s.api_base, "/api/auth/login", text)
+        apply_auth(mut s, move reply)
+    }
+}
+
+fn send_draft(mut s: State) needs { http.Client } {
     let text = s.draft.trim().clone()
     if text.is_empty() || text.len() > s.max_message_length {
         return
     }
-    let id = s.next_id
-    s.next_id += 1
-    s.messages.push(Message { id: id, channel: s.active, author: "You", time: "Just now", text: move text })
-    s.draft = ""
+    if s.active_channel_id.is_empty() {
+        s.chat_error = "Select a channel first."
+        return
+    }
+    let err = api_send(s.api_base, s.token, s.active_channel_id, text)
+    if err.is_empty() {
+        s.draft = ""
+        s.chat_error = ""
+        reload_state(mut s)
+    } else {
+        s.chat_error = move err
+    }
 }
 
-fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
+fn handle(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> needs { http.Client } {
     match move msg {
-        .Select(i) => {
-            if i < s.channels.len() {
-                s.active = i
+        .LoginId(value) => s.identifier = move value
+        .LoginPassword(value) => s.password = move value
+        .RegUsername(value) => s.reg_username = move value
+        .RegEmail(value) => s.reg_email = move value
+        .ToggleRegister => {
+            s.register_mode = !s.register_mode
+            s.auth_error = ""
+        }
+        .SubmitAuth => submit_auth(mut s)
+        .Logout => {
+            if !s.token.is_empty() {
+                api_logout(s.api_base, s.token)
             }
+            s.token = ""
+            s.me_id = ""
+            s.me_name = ""
+            s.me_email = ""
+            s.users = []
+            s.servers = []
+            s.channels = []
+            s.messages = []
+            s.active_server = 0
+            s.active_channel_id = ""
+            s.draft = ""
+            s.settings_open = false
+            s.section = Section.Account
+            s.chat_error = ""
+        }
+        .Refresh => reload_state(mut s)
+        .SelectServer(i) => {
+            if i < s.servers.len() {
+                s.active_server = i
+                pick_first_channel(mut s)
+                s.chat_error = ""
+            }
+        }
+        .SelectChannel(id) => {
+            s.active_channel_id = move id
+            s.chat_error = ""
         }
         .Draft(value) => s.draft = move value
         .Send => send_draft(mut s)
@@ -300,6 +699,21 @@ fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
     move cmds
 }
 
+fn section_name(section: Section) -> str {
+    match section {
+        .Account => "My Account"
+        .Profiles => "Profiles"
+        .Privacy => "Privacy & Safety"
+        .Appearance => "Appearance"
+        .Notifications => "Notifications"
+        .Voice => "Voice & Video"
+        .Keybinds => "Keybinds"
+        .Advanced => "Advanced"
+    }
+}
+
+// ------------------------------------------------------------------ drawing
+
 fn draw_avatar(mut v: ui.View<Msg>, key: str, letter: str, pal: Palette, size: f32) {
     let st = v.style(ui.Style {
         bg: .Some(pal.accent)
@@ -312,23 +726,78 @@ fn draw_avatar(mut v: ui.View<Msg>, key: str, letter: str, pal: Palette, size: f
     }
 }
 
-fn draw_rail(mut v: ui.View<Msg>, pal: Palette) {
-    let st = v.style(ui.Style { bg: .Some(pal.rail), pad: ui.Insets.xy(10.0, 14.0) })
-    v.col("rail", ui.Box { w: .Fixed { pt: 68.0 }, h: .Fill, gap: 10.0, align: .Center, style: st }) { mut v =>
-        let tile = v.style(ui.Style {
-            bg: .Some(pal.accent)
-            radius: 16.0
-            hover_bg: .Some(ui.Color.from_rgb(0x5eeadu32, 1.0))
-            pressed_bg: .Some(ui.Color.from_rgb(0x14b8a6u32, 1.0))
-        })
-        let tile_text = v.style(ui.Style { color: .Some(pal.accent_text) })
-        v.col("server", ui.Box { w: .Fixed { pt: 48.0 }, h: .Fixed { pt: 48.0 }, align: .Center, justify: .Center, style: tile }) { mut v =>
-            v.text("mark", "C", tile_text)
+fn draw_login(s: State, mut v: ui.View<Msg>, pal: Palette) {
+    let bg = v.style(ui.Style { bg: .Some(pal.bg) })
+    let card = v.style(ui.Style {
+        bg: .Some(pal.panel)
+        pad: ui.Insets.all(24.0)
+        radius: 12.0
+        border_w: 1.0
+        border: .Some(pal.border)
+    })
+    let title = v.style(ui.Style { color: .Some(pal.text) })
+    let muted = v.style(ui.Style { color: .Some(pal.muted) })
+    let err = v.style(ui.Style { color: .Some(pal.error) })
+    let field_style = v.style(ui.Style {
+        bg: .Some(pal.bubble)
+        color: .Some(pal.text)
+        pad: ui.Insets.xy(12.0, 8.0)
+        radius: 8.0
+        border_w: 1.0
+        border: .Some(pal.border)
+    })
+    let primary = v.style(ui.Style {
+        bg: .Some(pal.accent)
+        color: .Some(pal.accent_text)
+        pad: ui.Insets.xy(16.0, 10.0)
+        radius: 8.0
+        hover_bg: .Some(ui.Color.over_srgb(pal.accent, pal.text, 0.15))
+    })
+    let spec = ui.FieldSpec { w: .Fill, h: .Fixed { pt: 38.0 }, style: field_style }
+    v.col("login-root", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center, style: bg }) { mut v =>
+        v.col("login-card", ui.Box { w: .Fixed { pt: 380.0 }, gap: 10.0, style: card }) { mut v =>
+            v.text("app", "Collideicator", title)
+            v.text("sub", if s.register_mode { "Create your account" } else { "Sign in to your account" }, muted)
+            if s.register_mode {
+                v.field("reg-username", "Username", s.reg_username, spec) { move value => .RegUsername(move value) }
+                v.field("reg-email", "Email", s.reg_email, spec) { move value => .RegEmail(move value) }
+            } else {
+                v.field("identifier", "Email or username", s.identifier, spec) { move value => .LoginId(move value) }
+            }
+            v.field("password", "Password", s.password, spec) { move value => .LoginPassword(move value) }
+            if !s.auth_error.is_empty() {
+                v.text("auth-error", s.auth_error, err)
+            }
+            v.button_styled("submit", if s.register_mode { "Create account" } else { "Log in" }, primary, .SubmitAuth)
+            v.button("switch-mode", if s.register_mode { "I have an account" } else { "Create an account" }, .ToggleRegister)
+            v.text("server-note", "Server: ${s.api_base}", muted)
         }
-        let line = v.style(ui.Style { bg: .Some(pal.border) })
-        v.rect("divider", ui.Box { w: .Fixed { pt: 32.0 }, h: .Fixed { pt: 2.0 }, style: line })
-        let hint = v.style(ui.Style { color: .Some(pal.muted), text_align: .Some(ui.TextAlign.Center) })
-        v.text("rail-hint", "Native build", hint)
+    }
+}
+
+fn draw_rail(s: State, mut v: ui.View<Msg>, pal: Palette) {
+    let st = v.style(ui.Style { bg: .Some(pal.rail), pad: ui.Insets.xy(10.0, 14.0) })
+    let hint = v.style(ui.Style { color: .Some(pal.muted) })
+    v.col("rail", ui.Box { w: .Fixed { pt: 68.0 }, h: .Fill, gap: 10.0, align: .Center, style: st }) { mut v =>
+        for i in 0..s.servers.len() {
+            let active = i == s.active_server
+            let tile = v.style(ui.Style {
+                bg: .Some(if active { pal.accent } else { pal.panel })
+                hover_bg: .Some(if active {
+                    ui.Color.over_srgb(pal.accent, pal.text, 0.15)
+                } else {
+                    ui.Color.over_srgb(pal.panel, pal.text, 0.12)
+                })
+                radius: 14.0
+            })
+            let ink = v.style(ui.Style { color: .Some(if active { pal.accent_text } else { pal.text }) })
+            v.col_ix(i, ui.Box { w: .Fixed { pt: 44.0 }, h: .Fixed { pt: 44.0 }, align: .Center, justify: .Center, style: tile }) { mut v =>
+                v.on_click(.SelectServer(i))
+                v.text("mark", server_initial(s.servers[i].name), ink)
+            }
+        }
+        v.spacer("grow", .Fill, .Fill)
+        v.text("rail-hint", "Servers", hint)
     }
 }
 
@@ -352,82 +821,111 @@ fn draw_channels(s: State, mut v: ui.View<Msg>, pal: Palette) {
     let row_text = v.style(ui.Style { color: .Some(pal.muted) })
     let row_text_on = v.style(ui.Style { color: .Some(pal.text) })
     v.col("channels", ui.Box { w: .Fixed { pt: 230.0 }, h: .Fill, gap: 4.0, style: st }) { mut v =>
-        v.text("server-name", "Collideicator VC Test", title)
-        v.text("server-kind", "Local desktop app", muted)
-        v.spacer("gap1", .Fill, .Fixed { pt: 8.0 })
-        v.text("text-head", "TEXT CHANNELS", muted)
-        for i in 0..s.channels.len() {
-            let ch = s.channels[i]
-            let is_active = i == s.active
-            let st_row = if is_active { row_active } else { row_base }
-            let st_id = v.style(st_row)
-            v.row_ix(i, ui.Box { align: .Center, gap: 8.0, style: st_id }) { mut v =>
-                v.on_click(.Select(i))
-                let ink = if is_active { row_text_on } else { row_text }
-                v.text("hash", "#", ink)
-                v.text("name", ch.name, ink)
+        if s.servers.len() > 0u64 && s.active_server < s.servers.len() {
+            v.text("server-name", s.servers[s.active_server].name, title)
+            v.text("server-kind", "Native desktop app", muted)
+            v.spacer("gap1", .Fill, .Fixed { pt: 8.0 })
+            v.text("text-head", "CHANNELS", muted)
+            for i in 0..s.channels.len() {
+                if s.channels[i].serverId == s.servers[s.active_server].id {
+                    let is_active = s.channels[i].id == s.active_channel_id
+                    let st_id = v.style(if is_active { row_active } else { row_base })
+                    let ink = if is_active { row_text_on } else { row_text }
+                    v.row_ix(i, ui.Box { align: .Center, gap: 8.0, style: st_id }) { mut v =>
+                        v.on_click(.SelectChannel(s.channels[i].id.clone()))
+                        v.text("hash", "#", ink)
+                        v.text("name", s.channels[i].name, ink)
+                    }
+                }
             }
+        } else {
+            v.text("server-name", "No servers yet", title)
+            v.text("server-kind", "Create or join a server in the web app, then press Refresh.", muted)
         }
         v.spacer("grow", .Fill, .Fill)
         let bar = v.style(ui.Style { bg: .Some(pal.rail), pad: ui.Insets.all(8.0), radius: 8.0 })
-        v.row("user-bar", ui.Box { align: .Center, gap: 8.0, style: bar }) { mut v =>
-            draw_avatar(mut v, "me-avatar", "Y", pal, 32.0)
-            let user_col = v.style(ui.Style { color: .Some(pal.text) })
-            v.col("me-text", ui.Box { w: .Fill, gap: 0.0 }) { mut v =>
-                v.text("me-name", "You", user_col)
-                v.text("me-status", "Online", muted)
+        v.col("user-bar", ui.Box { gap: 8.0, style: bar }) { mut v =>
+            v.row("me-row", ui.Box { align: .Center, gap: 8.0 }) { mut v =>
+                draw_avatar(mut v, "me-avatar", server_initial(s.me_name), pal, 32.0)
+                v.col("me-text", ui.Box { w: .Fill, gap: 0.0 }) { mut v =>
+                    v.text("me-name", if s.me_name.is_empty() { "You" } else { s.me_name }, title)
+                    v.text("me-status", "Signed in", muted)
+                }
             }
-            v.button("settings", "Settings", .OpenSettings)
+            v.row("me-actions", ui.Box { align: .Center, gap: 6.0 }) { mut v =>
+                v.button("settings", "Settings", .OpenSettings)
+                v.button("logout", "Log out", .Logout)
+            }
         }
     }
 }
 
 fn draw_chat(s: State, mut v: ui.View<Msg>, pal: Palette) {
-    let ch = s.channels[s.active]
+    let ch_ix = channel_index(s, s.active_channel_id)
     let head = v.style(ui.Style { bg: .Some(pal.header), pad: ui.Insets.xy(16.0, 12.0) })
     let title = v.style(ui.Style { color: .Some(pal.text) })
     let muted = v.style(ui.Style { color: .Some(pal.muted) })
     let body = v.style(ui.Style { bg: .Some(pal.bg), pad: ui.Insets.all(16.0) })
-    let author = v.style(ui.Style { color: .Some(pal.text) })
     let time_style = v.style(ui.Style { color: .Some(pal.muted) })
+    let err_style = v.style(ui.Style { color: .Some(pal.error) })
+    let composer = v.style(ui.Style { bg: .Some(pal.header), pad: ui.Insets.all(12.0) })
+    let field_style = v.style(ui.Style {
+        bg: .Some(pal.bubble)
+        color: .Some(pal.text)
+        pad: ui.Insets.xy(12.0, 8.0)
+        radius: 8.0
+        border_w: 1.0
+        border: .Some(pal.border)
+    })
+    let send_style = v.style(ui.Style {
+        bg: .Some(pal.accent)
+        color: .Some(pal.accent_text)
+        pad: ui.Insets.xy(16.0, 8.0)
+        radius: 8.0
+        hover_bg: .Some(ui.Color.over_srgb(pal.accent, pal.text, 0.15))
+    })
     v.col("chat", ui.Box { w: .Fill, h: .Fill, gap: 0.0 }) { mut v =>
         v.row("chat-header", ui.Box { align: .Center, gap: 8.0, style: head }) { mut v =>
-            v.text("chan-hash", "#", muted)
-            v.text("chan-name", ch.name, title)
-            v.text("chan-topic", ch.topic, muted)
+            if ch_ix is .Some(ix) {
+                v.text("chan-hash", "#", muted)
+                v.text("chan-name", s.channels[ix].name, title)
+                v.text("chan-kind", "text chat", muted)
+            } else {
+                v.text("chan-name", "No channel selected", title)
+            }
+            v.spacer("head-grow", .Fill, .Fixed { pt: 1.0 })
+            v.button("refresh", "Refresh", .Refresh)
         }
         v.scroll("messages", ui.Box { w: .Fill, h: .Fill, gap: 10.0, style: body }) { mut v =>
-            for m in s.messages {
-                if m.channel == s.active {
-                    v.col_ix(m.id, ui.Box { w: .Fill, gap: 2.0 }) { mut v =>
+            if ch_ix is .None {
+                v.text("empty", "No channel selected. Create or join a server, then press Refresh.", muted)
+            } else if s.messages.len() == 0u64 {
+                v.text("empty", "No messages in this channel yet.", muted)
+            }
+            for i in 0..s.messages.len() {
+                if message_in_channel(s.messages[i], s.active_channel_id) {
+                    v.col_ix(i, ui.Box { w: .Fill, gap: 2.0 }) { mut v =>
                         v.row("meta", ui.Box { align: .Center, gap: 8.0 }) { mut v =>
-                            v.text("author", m.author, author)
-                            v.text("time", m.time, time_style)
+                            v.text("author", s.messages[i].senderName, title)
+                            v.text("time", time_short(s.messages[i].createdAt), time_style)
                         }
-                        v.text("text", m.text, author)
+                        v.text("text", if s.messages[i].unsent { "(message removed)" } else { s.messages[i].content }, title)
                     }
                 }
             }
         }
-        let composer = v.style(ui.Style { bg: .Some(pal.header), pad: ui.Insets.all(12.0) })
-        let field_style = v.style(ui.Style {
-            bg: .Some(pal.bubble)
-            color: .Some(pal.text)
-            pad: ui.Insets.xy(12.0, 8.0)
-            radius: 8.0
-            border_w: 1.0
-            border: .Some(pal.border)
-        })
-        let send_style = v.style(ui.Style {
-            bg: .Some(pal.accent)
-            color: .Some(pal.accent_text)
-            pad: ui.Insets.xy(16.0, 8.0)
-            radius: 8.0
-            hover_bg: .Some(ui.Color.over_srgb(pal.accent, pal.text, 0.15))
-        })
-        v.row("composer", ui.Box { align: .Center, gap: 10.0, style: composer }) { mut v =>
-            v.field("draft", "Message #${ch.name}", s.draft, ui.FieldSpec { w: .Fill, h: .Fixed { pt: 38.0 }, style: field_style }) { move value => .Draft(move value) }
-            v.button_styled("send", "Send", send_style, .Send)
+        if !s.chat_error.is_empty() {
+            let err_bar = v.style(ui.Style { bg: .Some(pal.header), pad: ui.Insets.xy(16.0, 4.0) })
+            v.row("chat-error", ui.Box { style: err_bar }) { mut v =>
+                v.text("msg", s.chat_error, err_style)
+            }
+        }
+        if ch_ix is .Some(ix) {
+            let spec = ui.FieldSpec { w: .Fill, h: .Fixed { pt: 38.0 }, style: field_style }
+            v.row("composer", ui.Box { align: .Center, gap: 10.0, style: composer }) { mut v =>
+                v.field("draft", "Message #${s.channels[ix].name}", s.draft, spec) { move value => .Draft(move value) }
+                v.button_styled("send", "Send", send_style, .Send)
+            }
         }
     }
 }
@@ -438,17 +936,21 @@ fn draw_members(s: State, mut v: ui.View<Msg>, pal: Palette) {
     let name = v.style(ui.Style { color: .Some(pal.text) })
     let muted = v.style(ui.Style { color: .Some(pal.muted) })
     v.col("members", ui.Box { w: .Fixed { pt: 210.0 }, h: .Fill, gap: 8.0, style: st }) { mut v =>
-        v.text("members-title", "MEMBERS — ${s.members.len()}", title)
-        for i in 0..s.members.len() {
-            let m = s.members[i]
-            let dot_style = v.style(ui.Style { bg: .Some(m.dot), radius: 4.0, corners: ui.CornerShape.Circle })
-            v.row_ix(i, ui.Box { align: .Center, gap: 8.0, pad: ui.Insets.xy(4.0, 4.0) }) { mut v =>
-                v.rect("dot", ui.Box { w: .Fixed { pt: 8.0 }, h: .Fixed { pt: 8.0 }, style: dot_style })
-                v.col("who", ui.Box { gap: 0.0 }) { mut v =>
-                    v.text("m-name", m.name, name)
-                    v.text("m-status", m.status, muted)
+        if s.servers.len() > 0u64 && s.active_server < s.servers.len() {
+            v.text("members-title", "MEMBERS — ${s.servers[s.active_server].memberIds.len()}", title)
+            for i in 0..s.servers[s.active_server].memberIds.len() {
+                v.row_ix(i, ui.Box { align: .Center, gap: 8.0, pad: ui.Insets.xy(4.0, 4.0) }) { mut v =>
+                    let uid = s.servers[s.active_server].memberIds[i]
+                    let dot_style = v.style(ui.Style { bg: .Some(status_color(s, uid)), radius: 4.0, corners: ui.CornerShape.Circle })
+                    v.rect("dot", ui.Box { w: .Fixed { pt: 8.0 }, h: .Fixed { pt: 8.0 }, style: dot_style })
+                    v.col("who", ui.Box { gap: 0.0 }) { mut v =>
+                        v.text("m-name", member_name(s, uid), name)
+                        v.text("m-status", member_status(s, uid), muted)
+                    }
                 }
             }
+        } else {
+            v.text("members-title", "MEMBERS — 0", title)
         }
     }
 }
@@ -483,9 +985,9 @@ fn draw_settings(s: State, mut v: ui.View<Msg>, pal: Palette) {
                 for i in 0..sections.len() {
                     let sec = sections[i]
                     let selected = sec == s.section
-                    let st_row = if selected { nav_on } else { nav_base }
+                    let st_id = if selected { nav_on } else { nav_base }
                     let ink = if selected { nav_text_on } else { nav_text }
-                    v.row_ix(i, ui.Box { align: .Center, style: st_row }) { mut v =>
+                    v.row_ix(i, ui.Box { align: .Center, style: st_id }) { mut v =>
                         v.on_click(.GoSection(sec))
                         v.text("label", section_name(sec), ink)
                     }
@@ -499,15 +1001,16 @@ fn draw_settings(s: State, mut v: ui.View<Msg>, pal: Palette) {
                 }
                 match s.section {
                     .Account => {
-                        v.text("acct-1", "Signed in as You", body)
-                        v.text("acct-2", "Local desktop profile. No account server is connected yet.", muted)
+                        v.text("acct-1", "Signed in as ${s.me_name}", body)
+                        v.text("acct-2", if s.me_email.is_empty() { "No email on this account." } else { s.me_email }, muted)
+                        v.text("acct-3", "Connected to ${s.api_base}", muted)
                     }
                     .Profiles => {
                         let card = v.style(ui.Style { bg: .Some(pal.bg), pad: ui.Insets.all(14.0), radius: 8.0 })
                         v.col("profile-card", ui.Box { gap: 8.0, style: card }) { mut v =>
                             v.text("p-title", "Profile preview", muted)
-                            v.text("p-name", "You", body)
-                            v.text("p-activity", "Playing Minecraft", body)
+                            v.text("p-name", s.me_name, body)
+                            v.text("p-email", s.me_email, muted)
                             v.text("p-note", "This is how other people see you in servers and chats.", muted)
                         }
                     }
@@ -532,18 +1035,17 @@ fn draw_settings(s: State, mut v: ui.View<Msg>, pal: Palette) {
                     }
                     .Keybinds => {
                         for i in 0..s.keybinds.len() {
-                            let kb = s.keybinds[i]
                             v.row_ix(i, ui.Box { align: .Center, gap: 8.0 }) { mut v =>
-                                v.text("action", kb.action, body)
+                                v.text("action", s.keybinds[i].action, body)
                                 v.spacer("gap", .Fill, .Fixed { pt: 1.0 })
-                                v.text("keys", kb.keys, muted)
+                                v.text("keys", s.keybinds[i].keys, muted)
                             }
                         }
                         v.text("keys-note", "These shortcuts match the web app. The Blood build uses the Send button and Escape close for now.", muted)
                     }
                     .Advanced => {
-                        v.text("adv-1", "Collideicator native 0.1.0", body)
-                        v.text("adv-2", "Built with Blood. Data stays on this computer.", muted)
+                        v.text("adv-1", "Collideicator native 0.2.0", body)
+                        v.text("adv-2", "Built with Blood. Connects to the same Collideicator server as the web app.", muted)
                         v.button("reset", "Reset settings to defaults", .ResetSettings)
                     }
                 }
@@ -558,14 +1060,18 @@ fn draw(s: State, mut v: ui.View<Msg>) {
     let pal = if s.midnight { midnight_palette() } else { dark_palette() }
     let root = v.style(ui.Style { bg: .Some(pal.bg) })
     v.stack("root", ui.Box { w: .Fill, h: .Fill, style: root }) { mut v =>
-        v.row("main", ui.Box { w: .Fill, h: .Fill, gap: 0.0 }) { mut v =>
-            draw_rail(mut v, pal)
-            draw_channels(s, mut v, pal)
-            draw_chat(s, mut v, pal)
-            draw_members(s, mut v, pal)
-        }
-        if s.settings_open {
-            draw_settings(s, mut v, pal)
+        if s.token.is_empty() {
+            draw_login(s, mut v, pal)
+        } else {
+            v.row("main", ui.Box { w: .Fill, h: .Fill, gap: 0.0 }) { mut v =>
+                draw_rail(s, mut v, pal)
+                draw_channels(s, mut v, pal)
+                draw_chat(s, mut v, pal)
+                draw_members(s, mut v, pal)
+            }
+            if s.settings_open {
+                draw_settings(s, mut v, pal)
+            }
         }
         v.key(ui.KeyIn.Escape, ui.Mods {}, .CloseSettings)
     }
@@ -573,9 +1079,10 @@ fn draw(s: State, mut v: ui.View<Msg>) {
 
 pub fn main() -> u8 {
     provide { ui.WindowHost } {
-        provide { std.sys.Host } {
+        provide { std.sys.Host, http.DnsLookup, http.ClientFetch(http.ClientFetchConfig { allow_http: true, allow_private_ips: true }) } {
             let cfg = load_config()
-            ui.run("Collideicator", 1120.0, 720.0, initial_state(move cfg), draw, on)
+            let st = initial_state(move cfg)
+            ui.run("Collideicator", 1120.0, 720.0, move st, draw, { (mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> => handle(mut s, move msg, move cmds) })
         }
     }
 }
@@ -589,5 +1096,6 @@ test "shared config loads from the web app file" {
         assert cfg.channels[0].name == "general"
         assert cfg.keybinds.len() == 7u64
         assert cfg.settings.theme == "dark"
+        assert cfg.apiBaseUrl == "http://127.0.0.1:8787"
     }
 }

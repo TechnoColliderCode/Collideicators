@@ -1,5 +1,6 @@
 {
   "appName": "Collideicator",
+  "apiBaseUrl": "http://127.0.0.1:8787",
   "maxMessageLength": 4000,
   "settings": {
     "theme": "dark",
